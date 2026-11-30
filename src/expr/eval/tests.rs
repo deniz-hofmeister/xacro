@@ -85,6 +85,14 @@ impl Env for Recorder {
         }
         Ok(format!("value of {name}"))
     }
+
+    /// The string `spec` after `yaml:`.
+    fn load_yaml(
+        &mut self,
+        spec: &str,
+    ) -> Result<Value, ExpandError> {
+        Ok(Value::Str(format!("yaml:{spec}").into()))
+    }
 }
 
 /// The value of `source`.
@@ -671,7 +679,7 @@ fn a_message_argument_without_text_is_an_error() {
 
 #[test]
 fn every_other_member_of_xacro_is_unsupported() {
-    for member in ["load_yaml", "dotify", "nonexistent"] {
+    for member in ["dotify", "nonexistent"] {
         assert_eq!(
             value(&format!("xacro.{member}('x')")),
             Err(ExprError::Unsupported {
@@ -783,6 +791,13 @@ fn a_failed_report_stops_the_evaluation() {
         ) -> Result<String, ExpandError> {
             Err(ExpandError::UndefinedArg { name: name.into() })
         }
+
+        fn load_yaml(
+            &mut self,
+            _: &str,
+        ) -> Result<Value, ExpandError> {
+            Err(ExpandError::YamlEmpty)
+        }
     }
     let source = "'a' * 2";
     let result = eval(
@@ -820,6 +835,8 @@ fn a_dict_display_with_a_repeated_key_is_an_error() {
         ("{1: 0, 1.0: 1}", "1.0"),
         ("{1: 0, True: 1}", "true"),
         ("{(1, 2): 0, (1.0, 2): 1}", "(1.0, 2)"),
+        ("{0: 0, -0.0: 1}", "-0.0"),
+        ("{None: 0, 2.5: 1, None: 2}", "None"),
     ] {
         assert_eq!(
             value(source),
@@ -1405,4 +1422,41 @@ fn each_iteration_and_compared_pair_is_reported_as_a_value_slot() {
         produced("3 in (1, 2, 3)"),
         (Ok("true".into()), vec![3 * slot, slot, slot, slot])
     );
+}
+
+#[test]
+fn xacro_load_yaml_loads_and_the_bare_name_reports_its_deprecation() {
+    assert_eq!(
+        reported("xacro.load_yaml('a.yaml')"),
+        (Ok(Value::Str("yaml:a.yaml".into())), Vec::new())
+    );
+    assert_eq!(
+        reported("load_yaml('a.yaml')"),
+        (
+            Ok(Value::Str("yaml:a.yaml".into())),
+            vec![Warning::DeprecatedCall {
+                name: "load_yaml".into()
+            }]
+        )
+    );
+}
+
+#[test]
+fn numeric_keys_are_found_by_value_as_python_compares_them() {
+    // 2⁵³ + 1 has no float, so its neighbour 2⁵³ is a different key; 2⁶³
+    // is a float beyond every int.
+    assert_shows(&[
+        ("{1: 'a'}[True]", "a"),
+        ("{True: 'a'}[1.0]", "a"),
+        ("{-0.0: 'a'}[0]", "a"),
+        ("{1.5: 'a', None: 'b'}[None]", "b"),
+        ("len({9007199254740993: 0, 9007199254740992.0: 1})", "2"),
+        ("{9007199254740992: 'a'}[9007199254740992.0]", "a"),
+        (
+            "len({9223372036854775807: 0, 9223372036854775808.0: 1})",
+            "2",
+        ),
+        ("{(1, 2): 'a', (1.0, 3): 'b'}[(1, 3)]", "b"),
+        ("1.0 in {1: 0} and 2 not in {1: 0}", "true"),
+    ]);
 }

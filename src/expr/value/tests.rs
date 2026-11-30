@@ -97,3 +97,44 @@ fn mixed_int_and_float_arithmetic_gives_a_float() {
         Ok(float(4.0))
     );
 }
+
+#[test]
+fn scalar_keys_are_found_without_steps_and_tuple_keys_take_steps() {
+    // A dict of 100,002 keys of every scalar kind: a pairwise comparison
+    // of keys, which once made building it quadratic, would take steps.
+    let mut keys = vec![Value::None, Value::Bool(false), Value::Bool(true)];
+    for i in 2..33_335_i32 {
+        keys.push(Value::Int(i.into()));
+        keys.push(float(f64::from(i) + 0.5));
+        keys.push(Value::Str(i.to_string().into()));
+    }
+    let entries: Vec<(Value, Value)> = keys.into_iter().map(|key| (key, Value::None)).collect();
+    assert_eq!(entries.len(), 100_002);
+    let mut steps = 0;
+    let dict = Dict::new(entries, &mut || {
+        steps += 1;
+        Ok(())
+    })
+    .unwrap();
+    for key in [float(2.0), Value::Int(1), Value::Str("33333".into())] {
+        assert_ne!(
+            dict.get(&key, &mut || {
+                steps += 1;
+                Ok(())
+            }),
+            Ok(None),
+            "{key:?}"
+        );
+    }
+    assert_eq!(steps, 0);
+    let tuple = |n| Value::Tuple(Rc::new(Seq::new(vec![Value::Int(n)]).unwrap()));
+    Dict::new(
+        vec![(tuple(1), Value::None), (tuple(2), Value::None)],
+        &mut || {
+            steps += 1;
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_ne!(steps, 0);
+}

@@ -15,7 +15,7 @@ use std::rc::Rc;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Module {
     /// `xacro`, whose members this crate implements are `arg`,
-    /// `abs_filename`, `message`, `warning`, `error`, `fatal`,
+    /// `abs_filename`, `load_yaml`, `message`, `warning`, `error`, `fatal`,
     /// `print_location` and `tokenize`.
     Xacro,
     /// `python`, whose members this crate implements are `str`, `int` and
@@ -39,6 +39,7 @@ impl Module {
         let builtin = match (self, name) {
             (Self::Xacro, "arg") => Builtin::Arg,
             (Self::Xacro, "abs_filename") => Builtin::AbsFilename,
+            (Self::Xacro, "load_yaml") => Builtin::LoadYaml,
             (Self::Xacro, "message") => Builtin::Message,
             (Self::Xacro, "warning") => Builtin::Warning,
             (Self::Xacro, "error") => Builtin::Error,
@@ -95,6 +96,11 @@ pub(crate) enum Builtin {
     /// `xacro.abs_filename(spec)`: `spec` resolved against the directory of
     /// the file being expanded.
     AbsFilename,
+    /// `xacro.load_yaml(spec)`: the value of the YAML file `spec` names.
+    LoadYaml,
+    /// `load_yaml(spec)`, deprecated: [`Builtin::LoadYaml`] after a
+    /// [`Warning::DeprecatedCall`].
+    DeprecatedLoadYaml,
     /// `xacro.message(text, …)`: a [`Warning::Message`].
     Message,
     /// `xacro.warning(text, …)`: a [`Warning::UserWarning`], then a
@@ -127,6 +133,8 @@ impl Builtin {
             Self::Math(function) => function.name(),
             Self::Arg => "xacro.arg",
             Self::AbsFilename => "xacro.abs_filename",
+            Self::LoadYaml => "xacro.load_yaml",
+            Self::DeprecatedLoadYaml => "load_yaml",
             Self::Message => "xacro.message",
             Self::Warning => "xacro.warning",
             Self::Error => "xacro.error",
@@ -223,7 +231,10 @@ pub(crate) fn is_space(c: char) -> bool {
 ///
 /// `xacro.arg(name)` is the argument's value as a string, unconverted,
 /// which [`Env::arg`] reads and marks used; `xacro.abs_filename(spec)` is
-/// the path text [`Env::abs_filename`] resolves. `xacro.message`,
+/// the path text [`Env::abs_filename`] resolves; `xacro.load_yaml(spec)`
+/// is the value [`Env::load_yaml`] loads, and the deprecated bare
+/// `load_yaml(spec)` first reports [`Warning::DeprecatedCall`] through
+/// [`Env::report`]. `xacro.message`,
 /// `xacro.warning`, `xacro.error` and `xacro.fatal` take the text of each
 /// argument, as output writes it, joined by single spaces: `message`
 /// reports it as [`Warning::Message`] and `warning` as
@@ -278,7 +289,8 @@ pub(crate) fn is_space(c: char) -> bool {
 ///   lowercase string beyond [`MAX_STRING_BYTES`](super::MAX_STRING_BYTES);
 /// - those of [`math::call`] for a function of `math`;
 /// - the errors of writing an argument as text, and those of [`Env::arg`],
-///   [`Env::abs_filename`], [`Env::report`] and [`Env::produced`] as
+///   [`Env::abs_filename`], [`Env::load_yaml`], [`Env::report`] and
+///   [`Env::produced`] as
 ///   [`ExprError::Resolve`].
 pub(crate) fn call(
     callee: &Value,
@@ -342,6 +354,7 @@ fn call_builtin(
             no_keywords(name, keywords)?;
             path_or_arg(builtin, args, env)
         }
+        Builtin::LoadYaml | Builtin::DeprecatedLoadYaml => load_yaml(builtin, args, keywords, env),
         Builtin::Message | Builtin::Warning => {
             let location = print_location(builtin, keywords)?;
             let text = joined(name, args, env)?;
@@ -647,6 +660,28 @@ fn path_or_arg(
     match result {
         Ok(value) => Ok(Value::Str(value.into())),
         Err(error) => Err(ExprError::Resolve(Box::new(error))),
+    }
+}
+
+/// `xacro.load_yaml(spec)` or the deprecated `load_yaml(spec)`, as [`call`]
+/// describes.
+fn load_yaml(
+    builtin: Builtin,
+    args: &[Value],
+    keywords: &[(&str, Value)],
+    env: &mut dyn Env,
+) -> Result<Value, ExprError> {
+    let name = builtin.name();
+    if builtin == Builtin::DeprecatedLoadYaml {
+        report(env, Warning::DeprecatedCall { name: name.into() })?;
+    }
+    no_keywords(name, keywords)?;
+    match args {
+        [Value::Str(spec)] => env
+            .load_yaml(spec)
+            .map_err(|error| ExprError::Resolve(Box::new(error))),
+        [other] => Err(argument_type(name, other)),
+        _ => Err(arity(name, args, "1")),
     }
 }
 
@@ -1025,9 +1060,9 @@ pub(crate) fn is_upstream_global(name: &str) -> bool {
 }
 
 /// Resolves the global `name`: `xacro`, `python` and `math` are the
-/// modules of [`Module`]; `len`, `dict`, `str`, `int`, `float` and `round`
-/// the functions of [`Builtin`]; and every member of `math` (see
-/// [`math::member`]) is also a bare name.
+/// modules of [`Module`]; `len`, `dict`, `str`, `int`, `float`, `round` and
+/// the deprecated `load_yaml` the functions of [`Builtin`]; and every
+/// member of `math` (see [`math::member`]) is also a bare name.
 ///
 /// # Errors
 ///
@@ -1045,6 +1080,7 @@ pub(crate) fn lookup(name: &str) -> Result<Value, ExprError> {
         "int" => Builtin::Int,
         "float" => Builtin::Float,
         "round" => Builtin::Round,
+        "load_yaml" => Builtin::DeprecatedLoadYaml,
         _ => {
             return match math::member(name) {
                 Some(value) => Ok(value),

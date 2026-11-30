@@ -3,7 +3,10 @@
 //! overflow here. Each nesting limit is reached exactly and exceeded; the
 //! node and produced-text budgets are approached and exceeded.
 
-use std::{path::PathBuf, thread};
+use std::{
+    path::{Path, PathBuf},
+    thread,
+};
 use xacro::{ExpandError, Expansion, XacroError, XacroOptions, process_file, process_str};
 
 /// Expands `source` on a thread with a 2 MiB stack.
@@ -701,4 +704,116 @@ fn comprehension_iterations_count_against_the_produced_budget() {
         matches!(err.error, ExpandError::SizeLimit { limit, .. } if limit == 256 << 20),
         "{err:?}"
     );
+}
+
+/// Writes `text` to the file `name` in this test binary's temporary
+/// directory, below the target directory, gives its path to `run`, and
+/// removes the file again before returning what `run` returns.
+fn with_yaml_file<T>(
+    name: &str,
+    text: &str,
+    run: impl FnOnce(&Path) -> T,
+) -> T {
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    std::fs::write(&path, text).unwrap();
+    let result = run(&path);
+    std::fs::remove_file(&path).unwrap();
+    result
+}
+
+/// A document reading `expression` of the YAML file `path`, loaded.
+fn loading(
+    path: &Path,
+    expression: &str,
+) -> String {
+    format!(
+        "<a b=\"${{{}}}\"/>",
+        expression.replace("{}", &format!("xacro.load_yaml('{}')", path.display()))
+    )
+}
+
+/// The expansion, on a small stack, of a document reading `expression` of
+/// the YAML file `name` holding `text`.
+fn expand_yaml(
+    name: &str,
+    text: &str,
+    expression: &str,
+) -> Result<Expansion, XacroError> {
+    with_yaml_file(name, text, |path| {
+        expand_small_stack(loading(path, expression))
+    })
+}
+
+#[test]
+fn yaml_nesting_beyond_the_limit_is_an_error_without_overflow() {
+    for (name, text) in [
+        ("flow.yaml", "[".repeat(100_000)),
+        ("block.yaml", "- ".repeat(100_000)),
+        ("mixed.yaml", "[{a: ".repeat(50_000)),
+    ] {
+        let err = expand_yaml(name, &text, "{}").unwrap_err();
+        assert!(
+            matches!(err.error, ExpandError::YamlTooDeep { limit: 64, .. }),
+            "{name}: {err:?}"
+        );
+    }
+}
+
+#[test]
+fn yaml_aliases_beyond_the_node_limit_are_an_error() {
+    // Each level repeats the one before ten times: 10⁹ nodes at the last.
+    let levels: String = (1..=9)
+        .map(|i| {
+            format!(
+                "l{i}: &l{i} [{}]\n",
+                vec![format!("*l{}", i - 1); 10].join(", ")
+            )
+        })
+        .collect();
+    let err = expand_yaml("laughs.yaml", &format!("l0: &l0 lol\n{levels}"), "len({})").unwrap_err();
+    assert!(
+        matches!(err.error, ExpandError::SizeLimit { limit: 100_000, .. }),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn a_yaml_mapping_at_the_node_limit_loads_and_one_more_key_is_a_size_limit() {
+    // The mapping and its 49999 keys and values are 99999 nodes. That its
+    // keys are found without pairwise comparison is checked by counting
+    // steps, in the unit tests of values.
+    let mapping = |keys: usize| {
+        let entries: Vec<String> = (0..keys).map(|i| format!("{i}: {i}.5")).collect();
+        format!("{{{}}}", entries.join(", "))
+    };
+    let expansion = expand_yaml("wide.yaml", &mapping(49_999), "len({})").unwrap();
+    assert!(expansion.xml().contains("<a b=\"49999\"/>"));
+    let err = expand_yaml("wider.yaml", &mapping(50_000), "len({})").unwrap_err();
+    assert!(
+        matches!(err.error, ExpandError::SizeLimit { limit: 100_000, .. }),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn the_deepest_unit_tag_at_the_bottom_of_the_costliest_chain_fits_the_stack() {
+    // The costliest lazy chain ends in a call nested as deep as an
+    // expression may nest, which loads a file whose unit tag holds the
+    // costliest expression found above.
+    let unit = format!("{}[7]{}[0]", "[c for c in ".repeat(62), "]".repeat(62));
+    let expansion = with_yaml_file(
+        "deepest.yaml",
+        &format!("a: !radians \"{unit}\"\n"),
+        |path| {
+            let innermost = format!(
+                "{}xacro.load_yaml('{}')['a']{}",
+                "int(".repeat(61),
+                path.display(),
+                ")".repeat(61)
+            );
+            costliest_chain_ending_in(&innermost)
+        },
+    )
+    .unwrap();
+    assert!(expansion.xml().contains("<a>a7</a>"));
 }

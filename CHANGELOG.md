@@ -13,8 +13,9 @@ over the crate's own XML document model. Every name in a `${…}`
 expression that no property defines, other than `len`, `dict`, `str`,
 `int`, `float`, `round`, the `math` module and its members (also as bare
 names), `python.str`, `python.int`, `python.ord`, and the `xacro` module
-and its functions `arg`, `abs_filename`, `message`, `warning`, `error`,
-`fatal`, `print_location` and `tokenize`, is reported as undefined or
+and its functions `arg`, `abs_filename`, `load_yaml`, `message`,
+`warning`, `error`, `fatal`, `print_location` and `tokenize` (and the
+deprecated bare `load_yaml`), is reported as undefined or
 unsupported, until its feature lands.
 
 ### Breaking
@@ -166,7 +167,45 @@ unsupported, until its feature lands.
   per its source comments, usually correctly rounded, so a rare result
   may differ in its last digit.
 
+- **Breaking for some documents:** YAML loaded by `xacro.load_yaml` is
+  stricter than upstream's PyYAML. A key repeated in a mapping (also as
+  `1` and `1.0`, or `1` and `true`) is an error (`YamlDuplicateKey`),
+  where PyYAML keeps the last value silently; the Franka FP3 description's
+  `robots/fp3/inertials.yaml` (lines 18-19) repeats a key. A plain scalar
+  that YAML 1.1 and the YAML 1.2 core schema read differently (`yes`,
+  `on`, `010`, `0o17`, `0b101`, `1e5`, `1.0e5`, `1_000`, `1:30`, `-.5`)
+  must be quoted (`YamlAmbiguousScalar`), so the next tool cannot read a
+  different value. Timestamps, merge keys (`<<`), `.inf` and `.nan`,
+  integers beyond 64 bits, block scalars (`|`, `>`), directives, several
+  documents in one file and tags other than the unit tags are errors; so
+  are a sequence or mapping as a key and a redefined anchor, as in PyYAML,
+  and an empty or null file and a recursive alias, from which PyYAML
+  returns `None` and builds a cyclic list. A unit tag whose expression is
+  a bool or anything but a number is an error (`YamlUnitValue`), where
+  PyYAML converts a bool with `float()`; an int beyond ±2⁵³ is `Overflow`,
+  as in `float(x)`, where upstream takes the nearest float; and the expression cannot call
+  `xacro.load_yaml`. Unit tags are evaluated in document order as the file
+  is read, so their messages come in that order and the first failing one
+  is reported even before a later YAML syntax error; PyYAML reads the whole
+  file first and evaluates a mapping's or sequence's direct scalars before
+  its nested ones.
+
 ### Added
+
+- `xacro.load_yaml(path)` (and the deprecated bare `load_yaml`, which
+  reports `Warning::DeprecatedCall`), on the `granit-parser` dependency:
+  the file is resolved as `xacro:include` resolves `filename` and is the
+  innermost file of `Location::files` while it loads. Sequences become
+  lists and mappings dicts, in order; quoted scalars are strings, and plain
+  scalars are typed as both YAML versions read them: `None`, bools, ints
+  (decimal, `0x` hexadecimal, and leading-zero integers that octal and
+  decimal read alike), floats (`1.5`, `.5`, `1.0e+3`) and strings.
+  Anchors and aliases are expanded. The unit tags `!radians`, `!degrees`,
+  `!meters`, `!millimeters`, `!foot` and `!inches` evaluate their text as
+  an expression over the global names (no properties) and scale it, as
+  upstream does. YAML nests at most 64 levels and holds at most 100,000
+  nodes once aliases are expanded; errors carry the line and column. Dict
+  keys of every kind but tuples are found in logarithmic time.
 
 - `str(x)`, `int(x)`, `float(x)` and `round(x[, n])`, also as
   `python.str` and `python.int`, and `python.ord(c)`, with Python's
@@ -189,8 +228,8 @@ unsupported, until its feature lands.
   `skip_empty` is false.
 - The 256 MiB an expansion may produce also bound work that builds
   nothing: each list comprehension iteration and each pair of elements
-  compared by container equality, ordering, `in` and dict key lookup
-  counts 24 bytes, so a comprehension whose filter is always false, or a
+  compared by container equality, ordering, `in` and the lookup of a
+  tuple dict key counts 24 bytes, so a comprehension whose filter is always false, or a
   comparison of equal containers that share their elements internally but
   not with each other, ends with `SizeLimit` instead of running for
   hours.
@@ -253,7 +292,8 @@ unsupported, until its feature lands.
   is a type error, where upstream ignores it.
 - Lists, tuples and dicts in `${…}`: displays (`[a, b]`, `(a,)`, `()`,
   `{k: v}`; a `}` still ends `${…}`, as upstream, so a dict display
-  cannot be written in a document: dicts come from `dict(k=v, …)`),
+  cannot be written in `${…}`: dicts come from `dict(k=v, …)` and
+  `xacro.load_yaml`, and a YAML unit tag's expression can hold a display),
   subscripts with negative indices, slices, `in`, `+` and `*`, comparisons, list
   comprehensions with one `for`, an optional `if` and a target of one or
   several names (bound in a scope of their own, so they do not leak), and

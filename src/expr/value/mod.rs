@@ -4,6 +4,7 @@ use super::{
     ExprError, MAX_EXPR_DEPTH, MAX_SEQUENCE_LEN, MAX_STRING_BYTES,
     builtins::{Builtin, Method, Module},
     format::repr,
+    math,
 };
 use crate::scope::TableId;
 use std::{borrow::Cow, cmp::Ordering, collections::BTreeMap, iter, rc::Rc};
@@ -254,9 +255,8 @@ pub(crate) struct Dict {
     depth: usize,
     /// Whether a value is or holds a namespace or a method.
     opaque: bool,
-    /// The position in `entries` of each string key, so that string keys,
-    /// the only ones `dict(k=v)` gives, are found without a scan.
-    strings: BTreeMap<Rc<str>, usize>,
+    /// The position in `entries` of each key.
+    keys: Keys,
 }
 
 impl Dict {
@@ -269,29 +269,15 @@ impl Dict {
     /// Python compares, so `1`, `1.0` and `True` are equal) to an earlier
     /// one, where Python keeps the last value silently, and the errors of
     /// [`Seq::new`] for its size and nesting, and those of `step`, called
-    /// as [`key_equals`] calls it.
+    /// as [`Keys::insert`] calls it.
     pub(crate) fn new(
         entries: Vec<(Value, Value)>,
         step: &mut Step<'_>,
     ) -> Result<Self, ExprError> {
         check_len(entries.len())?;
-        let mut strings = BTreeMap::new();
+        let mut keys = Keys::default();
         for (index, (key, _)) in entries.iter().enumerate() {
-            check_hashable(key)?;
-            // A string equals only a string; other keys are compared with
-            // the earlier keys that are not strings.
-            let mut repeated = false;
-            if let Value::Str(text) = key {
-                repeated = strings.insert(Rc::clone(text), index).is_some();
-            } else {
-                for (earlier, _) in entries.iter().take(index) {
-                    if key_equals(earlier, key, step)? {
-                        repeated = true;
-                        break;
-                    }
-                }
-            }
-            if repeated {
+            if !keys.insert(key, index, step)? {
                 return Err(ExprError::DuplicateKey { key: repr(key)? });
             }
         }
@@ -301,7 +287,7 @@ impl Dict {
             entries,
             depth,
             opaque,
-            strings,
+            keys,
         })
     }
 
@@ -316,38 +302,127 @@ impl Dict {
     /// # Errors
     ///
     /// [`ExprError::TypeMismatch`] if `key` is not hashable, and the errors
-    /// of `step`, called as [`key_equals`] calls it.
+    /// of `step`, called as [`Keys::find`] calls it.
     pub(crate) fn get(
         &self,
         key: &Value,
         step: &mut Step<'_>,
     ) -> Result<Option<&Value>, ExprError> {
-        check_hashable(key)?;
-        if let Value::Str(text) = key {
-            let found = self.strings.get(text).and_then(|&at| self.entries.get(at));
-            return Ok(found.map(|(_, value)| value));
+        let found = self.keys.find(key, step)?;
+        Ok(found
+            .and_then(|at| self.entries.get(at))
+            .map(|(_, value)| value))
+    }
+}
+
+/// The keys of a dict, each with its position, indexed so that a key equal
+/// to a given one is found in logarithmic time; a tuple key is compared
+/// with the earlier tuple keys one by one.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Keys {
+    /// The position of each key that is not a tuple, by its [`Scalar`] form.
+    scalars: BTreeMap<Scalar, usize>,
+    /// Each tuple key with its position, in insertion order.
+    tuples: Vec<(Rc<Seq>, usize)>,
+}
+
+impl Keys {
+    /// Adds `key` at `position`, unless a key equal to it (as Python
+    /// compares) is already there; whether it was added.
+    ///
+    /// # Errors
+    ///
+    /// [`ExprError::TypeMismatch`] if `key` is not hashable, and the errors
+    /// of `step`, called as [`find`](Self::find) calls it.
+    pub(crate) fn insert(
+        &mut self,
+        key: &Value,
+        position: usize,
+        step: &mut Step<'_>,
+    ) -> Result<bool, ExprError> {
+        if self.find(key, step)?.is_some() {
+            return Ok(false);
         }
-        for (candidate, value) in &self.entries {
-            if key_equals(candidate, key, step)? {
-                return Ok(Some(value));
+        match Scalar::of(key) {
+            Some(scalar) => {
+                self.scalars.insert(scalar, position);
+            }
+            None => {
+                if let Value::Tuple(seq) = key {
+                    self.tuples.push((Rc::clone(seq), position));
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    /// The position of the key equal to `key` (as Python compares), if any.
+    ///
+    /// # Errors
+    ///
+    /// [`ExprError::TypeMismatch`] if `key` is not hashable, and the errors
+    /// of `step`, called before `key`, a tuple, is compared with each
+    /// earlier tuple key, at any depth as [`equals`] calls it.
+    pub(crate) fn find(
+        &self,
+        key: &Value,
+        step: &mut Step<'_>,
+    ) -> Result<Option<usize>, ExprError> {
+        check_hashable(key)?;
+        if let Some(scalar) = Scalar::of(key) {
+            return Ok(self.scalars.get(&scalar).copied());
+        }
+        for (candidate, position) in &self.tuples {
+            step()?;
+            if equals(&Value::Tuple(Rc::clone(candidate)), key, step)? {
+                return Ok(Some(*position));
             }
         }
         Ok(None)
     }
 }
 
-/// Whether the dict key `candidate` equals `key`, which is not a string:
-/// a string candidate never does, any other is compared after one `step`.
-fn key_equals(
-    candidate: &Value,
-    key: &Value,
-    step: &mut Step<'_>,
-) -> Result<bool, ExprError> {
-    if matches!(candidate, Value::Str(_)) {
-        return Ok(false);
+/// A dict key other than a tuple, in a form that two keys share exactly
+/// when Python holds them equal: a bool is the int it equals, and a float
+/// with an integral value in the range of `i64` that int.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Scalar {
+    /// `None`.
+    None,
+    /// An int, or a bool or float equal to one.
+    Int(i64),
+    /// The bits of a float that equals no `i64`.
+    Float(u64),
+    /// A string.
+    Str(Rc<str>),
+}
+
+impl Scalar {
+    /// The form of `key`; `None` for a tuple or an unhashable value.
+    fn of(key: &Value) -> Option<Self> {
+        match key {
+            Value::None => Some(Self::None),
+            Value::Bool(b) => Some(Self::Int(i64::from(*b))),
+            Value::Int(n) => Some(Self::Int(*n)),
+            Value::Float(x) => Some(float_key(x.get())),
+            Value::Str(text) => Some(Self::Str(Rc::clone(text))),
+            Value::List(_)
+            | Value::Tuple(_)
+            | Value::Dict(_)
+            | Value::Namespace(_)
+            | Value::Module(_)
+            | Value::Builtin(_)
+            | Value::Method(_) => None,
+        }
     }
-    step()?;
-    equals(candidate, key, step)
+}
+
+/// The [`Scalar`] form of the finite float `x`.
+fn float_key(x: f64) -> Scalar {
+    match math::to_int(x) {
+        Ok(n) if x.fract() == 0.0 => Scalar::Int(n),
+        _ => Scalar::Float(x.to_bits()),
+    }
 }
 
 /// What a walk over containers calls before it compares a pair of their

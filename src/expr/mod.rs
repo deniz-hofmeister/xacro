@@ -11,8 +11,8 @@ mod value;
 
 pub(crate) use builtins::{is_space, is_upstream_global};
 pub(crate) use error::ExprError;
-pub(crate) use format::text;
-pub(crate) use value::{Finite, Value};
+pub(crate) use format::{repr, text};
+pub(crate) use value::{Dict, Finite, Keys, Seq, Value, exact_f64};
 
 use crate::{ExpandError, Warning, scope::TableId};
 
@@ -110,6 +110,19 @@ pub(crate) trait Env {
         &mut self,
         name: &str,
     ) -> Result<String, ExpandError>;
+
+    /// The value of the YAML file `spec` names, resolved as
+    /// [`abs_filename`](Self::abs_filename) resolves it, for
+    /// `xacro.load_yaml(spec)`.
+    ///
+    /// # Errors
+    ///
+    /// Any error reading or loading the file meets; the evaluation passes
+    /// it on unchanged.
+    fn load_yaml(
+        &mut self,
+        spec: &str,
+    ) -> Result<Value, ExpandError>;
 }
 
 /// Evaluates the expression `source`, ignoring surrounding whitespace, with

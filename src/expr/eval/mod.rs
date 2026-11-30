@@ -479,6 +479,13 @@ impl Env for Bound<'_> {
     ) -> Result<String, ExpandError> {
         self.outer.arg(name)
     }
+
+    fn load_yaml(
+        &mut self,
+        spec: &str,
+    ) -> Result<Value, ExpandError> {
+        self.outer.load_yaml(spec)
+    }
 }
 
 /// `op` applied to the value of `operand`.

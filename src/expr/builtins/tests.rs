@@ -15,16 +15,7 @@ fn xacro_is_the_xacro_module_with_its_arg_function() {
 #[test]
 fn another_upstream_global_is_unsupported() {
     for name in [
-        "max",
-        "load_yaml",
-        "inf",
-        "nan",
-        "list",
-        "bool",
-        "map",
-        "min",
-        "sorted",
-        "range",
+        "max", "inf", "nan", "list", "bool", "map", "min", "sorted", "range",
     ] {
         assert_eq!(
             lookup(name),

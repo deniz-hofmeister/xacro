@@ -8,8 +8,9 @@
 //! substituted, and `${…}` expressions over numbers, strings, bools and
 //! `None` are evaluated with Python's semantics (bools are written `true` /
 //! `false`, floats as Python's `repr`), `str`, `int`, `float`, `round`,
-//! the `math` module, `xacro.tokenize(s)`, `xacro.arg(name)` and
-//! `xacro.abs_filename(spec)` included; `xacro.message`, `xacro.warning`
+//! the `math` module, `xacro.tokenize(s)`, `xacro.arg(name)`,
+//! `xacro.abs_filename(spec)` and `xacro.load_yaml(spec)`, which reads a
+//! YAML file into lists and dicts, included; `xacro.message`, `xacro.warning`
 //! and `xacro.print_location` are returned as diagnostics, and
 //! `xacro.error` and `xacro.fatal` stop expansion.
 //! `xacro:arg` declares argument defaults; `xacro:property` defines
@@ -45,6 +46,7 @@ mod path;
 mod scope;
 mod subst;
 mod text;
+mod yaml;
 
 pub use engine::{Diagnostic, ExpandError, Expansion, Location, MacroFrame, Warning, XacroError};
 pub use options::{OptionsError, XacroOptions};

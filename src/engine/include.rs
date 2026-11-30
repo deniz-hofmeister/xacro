@@ -243,7 +243,7 @@ impl Ctx<'_> {
 
     /// The path to read for the resolved path text `text`: below the base
     /// directory for string input, else `text` as it is.
-    fn open_path(
+    pub(super) fn open_path(
         &self,
         text: &str,
     ) -> PathBuf {

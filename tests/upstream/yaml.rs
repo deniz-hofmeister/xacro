@@ -5,14 +5,16 @@
 //! - `test_yaml_custom_constructors_illegal_expr` (`test_xacro.py:1564-1571`): upstream's loop
 //!   only builds the documents and checks the last one after it, and passes the file name
 //!   unquoted, so upstream raises because the name `constructors_bad2` is undefined. The port
-//!   asserts exactly that, `UndefinedName` for `constructors_bad2`.
+//!   asserts exactly that, `UndefinedName` for `constructors_bad2`; the crate test
+//!   `the_constructor_files_upstream_rejects_fail_in_the_evaluator` loads both files.
 //! - `test_yaml_hasattr_support` (`test_xacro.py:1573-1576`) calls `xacro.load_yaml` and
 //!   `hasattr` from Python; the port loads the file in a document, where `settings.arms`
 //!   evaluates and `settings.this_key_does_not_exist` fails with `MissingKey`.
 //!
 //! Dropped by maintainer ruling R4: `test_yaml_support_key_in_dict` (`test_xacro.py:1529-1536`)
 //! expects the booleans `True False` in the output; this crate writes booleans as `true` and
-//! `false`, which a crate test of the YAML support added in milestone 16 will assert.
+//! `false`, which the crate test `membership_in_a_loaded_mapping_is_written_in_lowercase`
+//! asserts.
 use crate::common::{assert_matches, cli, xacro, xacro_err, xacro_with};
 use xacro::ExpandError;
 
