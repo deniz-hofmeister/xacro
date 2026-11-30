@@ -4,9 +4,11 @@
 
 use super::{float_repr, text};
 use crate::expr::{
-    ExprError,
-    value::{Finite, Value},
+    ExprError, MAX_STRING_BYTES,
+    builtins::Method,
+    value::{Dict, Finite, Seq, Value},
 };
+use std::rc::Rc;
 
 #[test]
 fn scalars_become_text_with_lowercase_bools() {
@@ -221,4 +223,99 @@ fn power_of_two(exponent: i32) -> f64 {
     } else {
         f64::from_bits(u64::try_from(exponent + 1023).unwrap() << 52)
     }
+}
+
+fn list(items: Vec<Value>) -> Value {
+    Value::List(Rc::new(Seq::new(items).unwrap()))
+}
+
+fn tuple(items: Vec<Value>) -> Value {
+    Value::Tuple(Rc::new(Seq::new(items).unwrap()))
+}
+
+fn string(text: &str) -> Value {
+    Value::Str(text.into())
+}
+
+#[test]
+fn containers_are_written_as_their_repr() {
+    let int = Value::Int;
+    let dict = Value::Dict(Rc::new(
+        Dict::new(vec![
+            (string("b"), int(1)),
+            (tuple(vec![int(1), Value::None]), list(vec![])),
+            (string("a"), Value::Float(Finite::new(0.5).unwrap())),
+        ])
+        .unwrap(),
+    ));
+    for (value, expected) in [
+        (list(vec![int(1), int(4), int(9)]), "[1, 4, 9]"),
+        (list(vec![]), "[]"),
+        (tuple(vec![int(1)]), "(1,)"),
+        (tuple(vec![]), "()"),
+        (tuple(vec![int(1), string("a")]), "(1, 'a')"),
+        (
+            list(vec![Value::Bool(true), Value::Bool(false), Value::None]),
+            "[true, false, None]",
+        ),
+        (
+            list(vec![tuple(vec![list(vec![int(0)])]), tuple(vec![])]),
+            "[([0],), ()]",
+        ),
+        (dict, "{'b': 1, (1, None): [], 'a': 0.5}"),
+    ] {
+        assert_eq!(text(&value), Ok(expected.into()), "{value:?}");
+    }
+}
+
+#[test]
+fn strings_in_containers_choose_their_quote_and_escape() {
+    for (inner, expected) in [
+        ("it's", r#"["it's"]"#),
+        (r#"say "hi""#, r#"['say "hi"']"#),
+        (r#"'""#, r#"['\'"']"#),
+        ("a\\b", r"['a\\b']"),
+        ("\n\r\t", r"['\n\r\t']"),
+        ("\x00\x1f\x7f", r"['\x00\x1f\x7f']"),
+        ("\u{85}\u{a0}\u{2028}\u{3000}", r"['\x85\xa0\u2028\u3000']"),
+        ("\u{e000}\u{10ffff}", "['\u{e000}\u{10ffff}']"),
+        ("\x0b\x0c", r"['\x0b\x0c']"),
+        ("é ü ∑ \u{1f600}", "['é ü ∑ \u{1f600}']"),
+    ] {
+        assert_eq!(
+            text(&list(vec![string(inner)])),
+            Ok(expected.into()),
+            "{inner:?}"
+        );
+    }
+}
+
+#[test]
+fn a_container_holding_a_value_without_text_has_none() {
+    let method = list(vec![Value::Method(Method::Lower("a".into()))]);
+    assert_eq!(
+        text(&method),
+        Err(ExprError::NotStringifiable {
+            type_name: "builtin_function_or_method"
+        })
+    );
+    assert_eq!(
+        text(&Value::Method(Method::Lower("a".into()))),
+        Err(ExprError::NotStringifiable {
+            type_name: "builtin_function_or_method"
+        })
+    );
+}
+
+#[test]
+fn a_repr_beyond_the_size_limit_is_an_error() {
+    let big = string(&"x".repeat(MAX_STRING_BYTES / 2));
+    assert_eq!(
+        text(&list(vec![big.clone()])).map(|text| text.len()),
+        Ok(MAX_STRING_BYTES / 2 + 4)
+    );
+    assert_eq!(
+        text(&list(vec![big.clone(), big])),
+        Err(ExprError::SizeLimit)
+    );
 }

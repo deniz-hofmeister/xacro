@@ -1,6 +1,6 @@
 //! Errors of expression evaluation, before the expression text is attached.
 
-use super::{MAX_EXPR_DEPTH, MAX_STRING_BYTES};
+use super::{MAX_EXPR_DEPTH, MAX_SEQUENCE_LEN, MAX_STRING_BYTES};
 use crate::ExpandError;
 
 /// Why an expression could not be evaluated or written as text.
@@ -53,8 +53,24 @@ pub(crate) enum ExprError {
     Overflow,
     /// A string would grow beyond [`MAX_STRING_BYTES`].
     SizeLimit,
-    /// The expression nests deeper than [`MAX_EXPR_DEPTH`].
+    /// A list, tuple or dict would hold more than [`MAX_SEQUENCE_LEN`]
+    /// elements.
+    SequenceLimit,
+    /// The expression, or a value it builds, nests deeper than
+    /// [`MAX_EXPR_DEPTH`].
     TooDeep,
+    /// An index is outside the bounds of a sequence.
+    IndexOutOfRange,
+    /// A dict lacks a key.
+    MissingKey {
+        /// The text of the key.
+        key: String,
+    },
+    /// A dict display gives a key twice.
+    DuplicateKey {
+        /// The text of the key.
+        key: String,
+    },
     /// A numeric literal is not a finite 64-bit number.
     UnrepresentableLiteral {
         /// The literal.
@@ -111,9 +127,15 @@ impl From<(ExprError, &str)> for ExpandError {
             ExprError::SizeLimit => Self::SizeLimit {
                 limit: MAX_STRING_BYTES,
             },
+            ExprError::SequenceLimit => Self::SizeLimit {
+                limit: MAX_SEQUENCE_LEN,
+            },
             ExprError::TooDeep => Self::ExpressionTooDeep {
                 limit: MAX_EXPR_DEPTH,
             },
+            ExprError::IndexOutOfRange => Self::IndexOutOfRange { expr },
+            ExprError::MissingKey { key } => Self::MissingKey { expr, key },
+            ExprError::DuplicateKey { key } => Self::DuplicateKey { expr, key },
             ExprError::UnrepresentableLiteral { value } => Self::UnrepresentableLiteral { value },
             ExprError::NotStringifiable { type_name } => Self::NotStringifiable {
                 expr,

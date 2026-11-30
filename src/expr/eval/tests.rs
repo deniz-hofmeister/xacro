@@ -4,9 +4,13 @@
 use super::eval;
 use crate::{
     ExpandError, Warning,
-    expr::{Env, ExprError, MAX_EXPR_DEPTH, MAX_STRING_BYTES, Value, lex::lex, parse::parse, text},
+    expr::{
+        Env, ExprError, MAX_EXPR_DEPTH, MAX_SEQUENCE_LEN, MAX_STRING_BYTES, Value, lex::lex,
+        parse::parse, text, value::Seq,
+    },
     scope::TableId,
 };
+use std::rc::Rc;
 
 /// An environment that resolves every name to `value`, recording each
 /// name and its nesting, and records the size of each produced string.
@@ -791,5 +795,579 @@ fn a_failed_report_stops_the_evaluation() {
         Err(ExprError::Resolve(Box::new(ExpandError::SizeLimit {
             limit: 1
         })))
+    );
+}
+
+#[test]
+fn displays_evaluate_to_containers() {
+    assert_shows(&[
+        ("[0, 1+1, 2]", "[0, 2, 2]"),
+        ("(0,1+1,2)", "(0, 2, 2)"),
+        ("(1,)", "(1,)"),
+        ("()", "()"),
+        ("[]", "[]"),
+        ("{}", "{}"),
+        ("{'a': 1}", "{'a': 1}"),
+        ("{'b': 1, 'a': [True, None]}", "{'b': 1, 'a': [true, None]}"),
+        ("[(1, 'x'), {(1, 2): 3}]", "[(1, 'x'), {(1, 2): 3}]"),
+    ]);
+}
+
+#[test]
+fn a_dict_display_with_a_repeated_key_is_an_error() {
+    for (source, key) in [
+        ("{'a': 1, 'a': 2}", "'a'"),
+        ("{1: 0, 1.0: 1}", "1.0"),
+        ("{1: 0, True: 1}", "true"),
+        ("{(1, 2): 0, (1.0, 2): 1}", "(1.0, 2)"),
+    ] {
+        assert_eq!(
+            value(source),
+            Err(ExprError::DuplicateKey { key: key.into() }),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn unhashable_keys_are_type_mismatches() {
+    for source in [
+        "{[1]: 2}",
+        "{(1, [2]): 3}",
+        "{{}: 1}",
+        "{1: 2}[[1]]",
+        "[1] in {1: 2}",
+        "{1: 2}.get([1])",
+    ] {
+        assert!(mismatch(source), "{source}");
+    }
+}
+
+#[test]
+fn subscripts_index_from_either_end() {
+    assert_shows(&[
+        ("[1, 2, 3][0]", "1"),
+        ("[1, 2, 3][-1]", "3"),
+        ("(1, 2, 3)[-3]", "1"),
+        ("'héllo'[1]", "é"),
+        ("'abc'[-1]", "c"),
+        ("{'a': 1, 2: 'b'}['a']", "1"),
+        ("{'a': 1, 2: 'b'}[2.0]", "b"),
+        ("{(1, 2): 'c'}[(1, 2)]", "c"),
+        ("[[1, 2], [3]][0][1]", "2"),
+    ]);
+}
+
+#[test]
+fn an_index_outside_the_sequence_is_an_error() {
+    assert_fails(
+        &[
+            "[1][1]",
+            "[1][-2]",
+            "()[0]",
+            "''[0]",
+            "'ab'[2]",
+            "[1][-9223372036854775807 - 1]",
+        ],
+        &ExprError::IndexOutOfRange,
+    );
+}
+
+#[test]
+fn a_missing_key_is_an_error_naming_it() {
+    assert_eq!(
+        value("{'a': 1}['b']"),
+        Err(ExprError::MissingKey { key: "'b'".into() })
+    );
+    assert_eq!(
+        value("{}[(1, True)]"),
+        Err(ExprError::MissingKey {
+            key: "(1, true)".into()
+        })
+    );
+}
+
+#[test]
+fn subscripts_take_ints_only() {
+    for source in [
+        "[1]['0']",
+        "[1][True]",
+        "[1][0.0]",
+        "'a'[None]",
+        "1[0]",
+        "None[0]",
+    ] {
+        assert!(mismatch(source), "{source}");
+    }
+}
+
+#[test]
+fn slices_follow_python() {
+    assert_shows(&[
+        ("[0, 1, 2, 3, 4][1:3]", "[1, 2]"),
+        ("[0, 1, 2, 3, 4][:2]", "[0, 1]"),
+        ("[0, 1, 2, 3, 4][-2:]", "[3, 4]"),
+        ("[0, 1, 2, 3, 4][:-2]", "[0, 1, 2]"),
+        ("[0, 1, 2, 3, 4][::2]", "[0, 2, 4]"),
+        ("[0, 1, 2, 3, 4][1::2]", "[1, 3]"),
+        ("[0, 1, 2, 3, 4][::-1]", "[4, 3, 2, 1, 0]"),
+        ("[0, 1, 2, 3, 4][3:0:-1]", "[3, 2, 1]"),
+        ("[0, 1, 2, 3, 4][10:0:-3]", "[4, 1]"),
+        ("[0, 1, 2, 3, 4][-100:100]", "[0, 1, 2, 3, 4]"),
+        ("[0, 1, 2, 3, 4][100:]", "[]"),
+        ("[0, 1, 2, 3, 4][3:1]", "[]"),
+        ("[0, 1, 2, 3, 4][:-1:-1]", "[]"),
+        ("[0, 1, 2, 3, 4][-1:-6:-1]", "[4, 3, 2, 1, 0]"),
+        ("[0, 1, 2, 3, 4][None:None:None]", "[0, 1, 2, 3, 4]"),
+        ("[0, 1, 2][::9223372036854775807]", "[0]"),
+        ("[0, 1, 2][::-9223372036854775807 - 1]", "[2]"),
+        ("[][::-1]", "[]"),
+        ("(1, 2, 3)[1:]", "(2, 3)"),
+        ("(1, 2, 3)[5:]", "()"),
+        ("'héllo'[1:3]", "él"),
+        ("'abc'[::-1]", "cba"),
+    ]);
+}
+
+#[test]
+fn a_zero_step_or_a_bound_other_than_an_int_is_an_error() {
+    assert_fails(
+        &["[1][::0]", "'a'[1:2:0]"],
+        &ExprError::Domain { function: "slice" },
+    );
+    for source in [
+        "[1][1.0:]",
+        "[1][:'a']",
+        "[1][::True]",
+        "{1: 2}[1:]",
+        "1[:]",
+    ] {
+        assert!(mismatch(source), "{source}");
+    }
+}
+
+#[test]
+fn comprehensions_build_a_list() {
+    assert_shows(&[
+        ("[i * i for i in [1, 2, 3]]", "[1, 4, 9]"),
+        ("[i for i in (1, 2, 3) if i != 2]", "[1, 3]"),
+        ("[c + c for c in 'ab']", "['aa', 'bb']"),
+        ("[k for k in {'a': 1, 'b': 2}]", "['a', 'b']"),
+        (
+            "[a + b for a, b in [(1, 2), [3, 4], 'xy' and (5, 6)]]",
+            "[3, 7, 11]",
+        ),
+        ("[a for (a, b) in [(1, 2)]]", "[1]"),
+        ("[a for a, in [(1,), [2], 'c']]", "[1, 2, 'c']"),
+        ("[x for x in []]", "[]"),
+        ("[[y for y in [x]] for x in [1, 2]]", "[[1], [2]]"),
+        ("[len for len in [1]]", "[1]"),
+    ]);
+}
+
+/// The value of `source` in an environment whose names all resolve to
+/// `seven`, and the names it asked the environment for.
+fn resolved_with_seven(source: &str) -> (Result<Value, ExprError>, Vec<String>) {
+    let mut env = Recorder {
+        value: Some(Value::Int(7)),
+        ..Recorder::default()
+    };
+    let result = eval(
+        &parse(&lex(source).unwrap(), source.len()).unwrap(),
+        0,
+        &mut env,
+    );
+    let names = env.resolved.into_iter().map(|(name, _)| name).collect();
+    (result, names)
+}
+
+#[test]
+fn comprehension_names_are_bound_in_a_scope_of_their_own() {
+    // `x` hides the property `x` inside the comprehension, and the
+    // property is back after it: the names do not leak.
+    let (result, names) = resolved_with_seven("[x + y for x in [1, 2] if x] + [x]");
+    assert_eq!(
+        result.and_then(|value| text(&value)),
+        Ok("[8, 9, 7]".into())
+    );
+    assert_eq!(names, ["y", "y", "x"]);
+    // The iterable is evaluated outside the scope.
+    let (result, names) = resolved_with_seven("[x for x in [x]]");
+    assert_eq!(result.and_then(|value| text(&value)), Ok("[7]".into()));
+    assert_eq!(names, ["x"]);
+}
+
+#[test]
+fn a_value_the_target_cannot_unpack_is_a_type_mismatch() {
+    for source in [
+        "[a for a, b in [(1,)]]",
+        "[a for a, b in [(1, 2, 3)]]",
+        "[a for a, b in [1]]",
+        "[a for a in 1]",
+        "[a for a in None]",
+    ] {
+        assert!(mismatch(source), "{source}");
+    }
+}
+
+#[test]
+fn str_methods_follow_python() {
+    assert_shows(&[
+        ("'AbCd'.lower()", "abcd"),
+        ("'ÀΣ'.lower()", "àς"),
+        ("'a b'.split()", "['a', 'b']"),
+        ("' \\t a  b\\n\\x1c'.split()", "['a', 'b']"),
+        ("'x,y'.split(',')", "['x', 'y']"),
+        ("',x,,y,'.split(',')", "['', 'x', '', 'y', '']"),
+        ("'a::b::c'.split('::', 1)", "['a', 'b::c']"),
+        ("'a,b,c'.split(sep=',', maxsplit=-1)", "['a', 'b', 'c']"),
+        ("'a,b'.split(',', maxsplit=0)", "['a,b']"),
+        ("'  a  b  c  '.split(None, 1)", "['a', 'b  c  ']"),
+        ("'  a b '.split(maxsplit=0)", "['a b ']"),
+        ("''.split()", "[]"),
+        ("'   '.split()", "[]"),
+        ("''.split(',')", "['']"),
+        ("'abc'.startswith('ab')", "true"),
+        ("'abc'.startswith('')", "true"),
+        ("'abc'.startswith('b')", "false"),
+        ("'abc'.startswith(('x', 'a'))", "true"),
+        ("'abc'.startswith(())", "false"),
+        ("'1.500'.rstrip('0')", "1.5"),
+        ("'base_link'.rstrip('_link')", "base"),
+        ("'x \\t\\n'.rstrip()", "x"),
+        ("'x  '.rstrip(None)", "x"),
+        ("'xyy'.rstrip('')", "xyy"),
+    ]);
+}
+
+#[test]
+fn dict_get_returns_the_value_or_the_default() {
+    assert_shows(&[
+        ("{'a': 1}.get('a')", "1"),
+        ("{'a': 1}.get('b') is None", "true"),
+        ("{'a': 1}.get('b', 0.0)", "0.0"),
+        ("{'a': [1]}.get('a', 0)[0]", "1"),
+        ("{1: 'x'}.get(True)", "x"),
+    ]);
+}
+
+#[test]
+fn method_arguments_are_checked() {
+    for source in [
+        "'a'.lower(1)",
+        "'a'.split(1)",
+        "'a'.split(',', '1')",
+        "'a'.split(',', True)",
+        "'a'.split(',', 1, 2)",
+        "'a'.split(',', sep=',')",
+        "'a'.split(seq=',')",
+        "'a'.startswith()",
+        "'a'.startswith(1)",
+        "'a'.startswith((1, 'a'))",
+        "'a'.startswith(prefix='a')",
+        "'a'.rstrip(1)",
+        "'a'.rstrip('a', 'b')",
+        "'a'.rstrip(chars='a')",
+        "{}.get()",
+        "{}.get(1, 2, 3)",
+        "{}.get(key=1)",
+    ] {
+        assert!(mismatch(source), "{source}");
+    }
+    assert_eq!(
+        value("'a'.split('')"),
+        Err(ExprError::Domain {
+            function: "str.split"
+        })
+    );
+    assert_eq!(
+        value("'a'.startswith('a', 1)"),
+        Err(ExprError::Unsupported {
+            construct: "start and end arguments of str.startswith".into()
+        })
+    );
+}
+
+#[test]
+fn other_attributes_of_strings_and_containers_are_unsupported() {
+    for (source, construct) in [
+        ("'a'.upper()", "attribute .upper of str"),
+        ("'a'.format", "attribute .format of str"),
+        ("[1].append", "attribute .append of list"),
+        ("(1,).count", "attribute .count of tuple"),
+        ("{}.keys()", "attribute .keys of dict"),
+        ("{}.lower", "attribute .lower of dict"),
+        ("[].get", "attribute .get of list"),
+    ] {
+        assert_eq!(
+            value(source),
+            Err(ExprError::Unsupported {
+                construct: construct.into()
+            }),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn methods_have_no_truth_value_text_or_equality() {
+    for source in [
+        "not 'a'.lower",
+        "'a'.lower == 'a'.lower",
+        "[{}.get] == [1]",
+        "1 in ['a'.lower]",
+    ] {
+        assert!(mismatch(source), "{source}");
+    }
+    let result = value("'a'.lower").and_then(|value| text(&value));
+    assert_eq!(
+        result,
+        Err(ExprError::NotStringifiable {
+            type_name: "builtin_function_or_method"
+        })
+    );
+}
+
+#[test]
+fn len_counts_characters_and_elements() {
+    assert_shows(&[
+        ("len('héllo')", "5"),
+        ("len('')", "0"),
+        ("len([1, [2, 3]])", "2"),
+        ("len(())", "0"),
+        ("len({'a': 1})", "1"),
+    ]);
+    for source in [
+        "len(1)",
+        "len(None)",
+        "len()",
+        "len('a', 'b')",
+        "len(x='a')",
+    ] {
+        assert!(mismatch(source), "{source}");
+    }
+}
+
+#[test]
+fn dict_takes_keyword_arguments_only() {
+    assert_shows(&[
+        ("dict(a=0, b=1+1, c=2)", "{'a': 0, 'b': 2, 'c': 2}"),
+        ("dict()", "{}"),
+        ("dict(b=1, a=2)['a']", "2"),
+    ]);
+    assert_eq!(
+        value("dict([('a', 1)])"),
+        Err(ExprError::Unsupported {
+            construct: "positional argument of dict".into()
+        })
+    );
+}
+
+#[test]
+fn keyword_arguments_are_only_accepted_where_declared() {
+    for source in [
+        "xacro.arg(name='x')",
+        "xacro.abs_filename(spec='x')",
+        "xacro.fatal('a', print_location=True)",
+        "xacro.message('a', foo=1)",
+        "xacro.message('a', print_location=xacro)",
+    ] {
+        assert!(mismatch(source), "{source}");
+    }
+    for keyword in ["file", "alt_text", "color"] {
+        assert_eq!(
+            value(&format!("xacro.warning('a', {keyword}=1)")),
+            Err(ExprError::Unsupported {
+                construct: format!("keyword argument {keyword} of xacro.warning")
+            })
+        );
+    }
+}
+
+#[test]
+fn print_location_keyword_adds_or_drops_the_location() {
+    let message = || Warning::Message { text: "a".into() };
+    let warning = || Warning::UserWarning { text: "a".into() };
+    let empty = || Ok(Value::Str("".into()));
+    assert_eq!(
+        reported("xacro.message('a', print_location=True)"),
+        (empty(), vec![message(), Warning::PrintLocation])
+    );
+    assert_eq!(
+        reported("xacro.message('a', print_location=0)"),
+        (empty(), vec![message()])
+    );
+    assert_eq!(
+        reported("xacro.warning('a', print_location=False)"),
+        (empty(), vec![warning()])
+    );
+    assert_eq!(
+        reported("xacro.print_location(print_location=1)"),
+        (
+            empty(),
+            vec![Warning::PrintLocation, Warning::PrintLocation]
+        )
+    );
+    assert_eq!(
+        reported("xacro.error('a', print_location=False)"),
+        (
+            Err(ExprError::UserError {
+                message: "a".into()
+            }),
+            vec![]
+        )
+    );
+    assert_eq!(
+        reported("xacro.message([1, 'b'], ('c',))"),
+        (
+            empty(),
+            vec![Warning::Message {
+                text: "[1, 'b'] ('c',)".into()
+            }]
+        )
+    );
+}
+
+#[test]
+fn membership_looks_at_elements_keys_and_substrings() {
+    assert_shows(&[
+        ("'arms' in {'arms': 1}", "true"),
+        ("'baz' in {'arms': 1}", "false"),
+        ("2 in [1, 2.0]", "true"),
+        ("3 not in (1, 2)", "true"),
+        ("[1] in [[1], 2]", "true"),
+        ("'b' in 'abc'", "true"),
+    ]);
+    for source in ["1 in 'a'", "1 in 1", "None in None"] {
+        assert!(mismatch(source), "{source}");
+    }
+}
+
+#[test]
+fn containers_compare_as_in_python() {
+    assert_shows(&[
+        ("[1, 2] == [1, 2.0]", "true"),
+        ("[1] == (1,)", "false"),
+        ("[1] != [1, 1]", "true"),
+        ("{'a': 1, 'b': 2} == {'b': 2, 'a': 1}", "true"),
+        ("{'a': 1} == {'a': 2}", "false"),
+        ("{'a': 1} == {'b': 1}", "false"),
+        ("(1, [2]) == (1, [2])", "true"),
+        ("[xacro.arg] == [xacro.arg]", "true"),
+        ("[1, 2] < [1, 3]", "true"),
+        ("[1, 2] < [1, 2, 0]", "true"),
+        ("[1, 2] <= [1, 2]", "true"),
+        ("(2,) > (1, 5)", "true"),
+        ("('b',) >= ('a', 'z')", "true"),
+        ("[] < [0]", "true"),
+    ]);
+    for source in ["[1] < (1,)", "[1, 'a'] < [1, 2]", "{} < {}", "[True] < [2]"] {
+        assert!(mismatch(source), "{source}");
+    }
+}
+
+#[test]
+fn lists_and_tuples_concatenate_and_repeat() {
+    assert_shows(&[
+        ("[1] + [2]", "[1, 2]"),
+        ("(1,) + (2, 3)", "(1, 2, 3)"),
+        ("[0] * 3", "[0, 0, 0]"),
+        ("2 * (1, 'a')", "(1, 'a', 1, 'a')"),
+        ("[1] * -1", "[]"),
+        ("[1] * 0", "[]"),
+    ]);
+    for source in [
+        "[1] + (2,)",
+        "[1] * True",
+        "[1] * 1.0",
+        "[1] - [1]",
+        "{} + {}",
+        "-[1]",
+    ] {
+        assert!(mismatch(source), "{source}");
+    }
+}
+
+#[test]
+fn containers_are_true_unless_empty() {
+    assert_shows(&[
+        ("not []", "true"),
+        ("not ()", "true"),
+        ("not {}", "true"),
+        ("[0] and 1", "1"),
+        ("{} or 2", "2"),
+        ("1 if (0,) else 2", "1"),
+    ]);
+}
+
+#[test]
+fn sequences_beyond_the_length_limit_are_an_error() {
+    assert_eq!(
+        show(&format!("len([0] * {MAX_SEQUENCE_LEN})")),
+        MAX_SEQUENCE_LEN.to_string()
+    );
+    assert_fails(
+        &[
+            &format!("[0] * {}", MAX_SEQUENCE_LEN + 1),
+            "(0, 0) * 524289",
+            "[0] * 4611686018427387904",
+            &format!("[0] * {MAX_SEQUENCE_LEN} + [1]"),
+            &format!("[c for c in 'a' * {}]", MAX_SEQUENCE_LEN + 1),
+            &format!("('a' * {MAX_SEQUENCE_LEN}).split('a')"),
+            &format!("('a ' * {}).split()", MAX_SEQUENCE_LEN + 1),
+        ],
+        &ExprError::SequenceLimit,
+    );
+}
+
+/// A list nesting `depth` lists, the innermost empty.
+fn nested_lists(depth: usize) -> Value {
+    let mut value = Value::List(Rc::new(Seq::new(vec![]).unwrap()));
+    for _ in 1..depth {
+        value = Value::List(Rc::new(Seq::new(vec![value]).unwrap()));
+    }
+    value
+}
+
+#[test]
+fn containers_nest_up_to_the_limit() {
+    let in_list = |depth: usize| {
+        let source = "[x]";
+        let mut env = Recorder {
+            value: Some(nested_lists(depth)),
+            ..Recorder::default()
+        };
+        eval(
+            &parse(&lex(source).unwrap(), source.len()).unwrap(),
+            0,
+            &mut env,
+        )
+    };
+    assert!(in_list(MAX_EXPR_DEPTH - 1).is_ok());
+    assert_eq!(in_list(MAX_EXPR_DEPTH), Err(ExprError::TooDeep));
+    assert_eq!(
+        Seq::new(vec![nested_lists(MAX_EXPR_DEPTH)]),
+        Err(ExprError::TooDeep)
+    );
+}
+
+#[test]
+fn each_built_container_is_reported() {
+    let slot = size_of::<Value>();
+    let source = "[1, 2] * 2 + [len('ab'.split('b'))]";
+    let mut env = Recorder::default();
+    let result = eval(
+        &parse(&lex(source).unwrap(), source.len()).unwrap(),
+        0,
+        &mut env,
+    );
+    assert_eq!(
+        result.and_then(|value| text(&value)),
+        Ok("[1, 2, 1, 2, 2]".into())
+    );
+    // `[1, 2]`, `* 2`, the split's text and pieces, `[len(…)]`, `+`.
+    assert_eq!(
+        env.produced,
+        [2 * slot, 4 * slot, 2, 2 * slot, slot, 5 * slot]
     );
 }

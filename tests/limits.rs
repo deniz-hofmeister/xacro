@@ -116,6 +116,134 @@ fn a_string_beyond_the_size_limit_is_an_error() {
 }
 
 #[test]
+fn a_string_lowercased_beyond_the_size_limit_is_an_error() {
+    // `İ` (2 bytes) lowercases to `i` and a combining dot (3 bytes).
+    let err = expand_small_stack(expression("('\u{130}' * 8388608).lower()")).unwrap_err();
+    assert!(
+        matches!(err.error, ExpandError::SizeLimit { limit, .. } if limit == 16 << 20),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn a_sequence_at_the_length_limit_is_built() {
+    let expansion = expand_small_stack(expression("len([0] * 1048576)")).unwrap();
+    assert!(expansion.xml().contains("<a b=\"1048576\"/>"));
+}
+
+#[test]
+fn a_sequence_beyond_the_length_limit_is_an_error() {
+    for source in [
+        "[0] * 1048577",
+        "[0] * 10000000",
+        "[0] * 1048576 + [0]",
+        "[c for c in 'a' * 1048577]",
+    ] {
+        let err = expand_small_stack(expression(source)).unwrap_err();
+        assert!(
+            matches!(err.error, ExpandError::SizeLimit { limit, .. } if limit == 1 << 20),
+            "{source}: {err:?}"
+        );
+    }
+}
+
+/// A property `l` holding a list nested `depth` deep, written as text.
+fn nested_list(depth: usize) -> String {
+    let first = r#"<xacro:property name="l" value="${[]}" lazy_eval="false"/>"#;
+    let again = r#"<xacro:property name="l" value="${[l]}" lazy_eval="false"/>"#;
+    xacro(&format!("{first}{}${{l}}", again.repeat(depth - 1)))
+}
+
+#[test]
+fn containers_nested_to_the_limit_are_written_and_beyond_it_are_an_error() {
+    let expansion = expand_small_stack(nested_list(64)).unwrap();
+    let written = format!("{}{}", "[".repeat(64), "]".repeat(64));
+    assert!(expansion.xml().contains(&written), "{}", expansion.xml());
+    let err = expand_small_stack(nested_list(65)).unwrap_err();
+    assert!(
+        matches!(err.error, ExpandError::ExpressionTooDeep { limit: 64, .. }),
+        "{err:?}"
+    );
+}
+
+/// `count` list comprehensions, each the element of the next.
+fn nested_comprehensions(count: usize) -> String {
+    (0..count).fold("x".to_owned(), |inner, _| format!("[{inner} for x in 'a']"))
+}
+
+#[test]
+fn comprehensions_nested_to_the_limit_evaluate() {
+    let expansion = expand_small_stack(expression(&nested_comprehensions(64))).unwrap();
+    let written = format!("{}'a'{}", "[".repeat(64), "]".repeat(64));
+    assert!(expansion.xml().contains(&written), "{}", expansion.xml());
+    let err = expand_small_stack(expression(&nested_comprehensions(65))).unwrap_err();
+    assert!(
+        matches!(err.error, ExpandError::ExpressionTooDeep { limit: 64, .. }),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn containers_count_against_the_produced_budget() {
+    // Each element slot counts its size (24 bytes on 64-bit targets), so
+    // eleven lists of 2²⁰ elements exceed 256 MiB, which their values
+    // alone, shared, would not.
+    let err = expand_small_stack(expression("[[0] * 1048576 for i in [0] * 12]")).unwrap_err();
+    assert!(
+        matches!(err.error, ExpandError::SizeLimit { limit, .. } if limit == 256 << 20),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn a_container_shared_at_every_level_compares_with_itself_at_once() {
+    // `l` and `t` nest 63 containers, each holding the one below twice:
+    // walked element by element, each comparison would take 2⁶³ steps.
+    let doubled = |name: &str, first: &str, again: &str| {
+        let first =
+            format!(r#"<xacro:property name="{name}" value="${{{first}}}" lazy_eval="false"/>"#);
+        let again =
+            format!(r#"<xacro:property name="{name}" value="${{{again}}}" lazy_eval="false"/>"#);
+        format!("{first}{}", again.repeat(62))
+    };
+    let body = format!(
+        "{}{}<b c=\"${{l == l}} ${{l in [l]}} ${{[l] &lt;= [l]}} ${{dict(k=l) == dict(k=l)}} ${{t in dict(a=1)}}\"/>",
+        doubled("l", "[0]", "[l, l]"),
+        doubled("t", "(0,)", "(t, t)"),
+    );
+    let expansion = expand_small_stack(xacro(&body)).unwrap();
+    assert!(
+        expansion
+            .xml()
+            .contains("<b c=\"true true true true false\"/>"),
+        "{}",
+        expansion.xml()
+    );
+}
+
+#[test]
+fn dicts_and_string_indices_take_linear_time() {
+    let keywords: Vec<String> = (0..100_000).map(|i| format!("a{i}=0")).collect();
+    let source = format!("len(dict({}))", keywords.join(", "));
+    let expansion = expand_small_stack(expression(&source)).unwrap();
+    assert!(expansion.xml().contains("<a b=\"100000\"/>"));
+    let source = "len([s[-1] + s[0] for s in ['ab' * 524288] * 1048576])";
+    let expansion = expand_small_stack(expression(source)).unwrap();
+    assert!(expansion.xml().contains("<a b=\"1048576\"/>"));
+}
+
+#[test]
+fn reading_a_dict_value_does_not_count_against_the_produced_budget() {
+    // Each list counts 24 MiB once, when it is built; twelve reads of it
+    // would exceed 256 MiB if each counted it again.
+    let property = r#"<xacro:property name="d" value="${dict(k=[0] * 1048576)}"/>"#;
+    let reads = "${len(d.get('k'))}".repeat(12);
+    let expansion = expand_small_stack(xacro(&format!("{property}<b c=\"{reads}\"/>"))).unwrap();
+    let expected = format!("<b c=\"{}\"/>", "1048576".repeat(12));
+    assert!(expansion.xml().contains(&expected), "{}", expansion.xml());
+}
+
+#[test]
 fn an_operator_chain_at_the_limit_evaluates_and_beyond_it_is_an_error() {
     let sum = |terms: usize| expression(&vec!["1"; terms].join("+"));
     let expansion = expand_small_stack(sum(65)).unwrap();

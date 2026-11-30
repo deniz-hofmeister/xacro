@@ -506,7 +506,7 @@ pub enum ExpandError {
         /// The missing key.
         key: String,
     },
-    /// A dictionary display or `dict()` call gives a key twice.
+    /// A dictionary display gives a key twice.
     #[error("key {key} repeats in {expr}")]
     #[non_exhaustive]
     DuplicateKey {

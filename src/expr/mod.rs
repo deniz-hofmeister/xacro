@@ -8,21 +8,26 @@ mod lex;
 mod parse;
 mod value;
 
-pub(crate) use builtins::is_upstream_global;
+pub(crate) use builtins::{is_space, is_upstream_global};
 pub(crate) use error::ExprError;
 pub(crate) use format::text;
 pub(crate) use value::{Finite, Value};
 
 use crate::{ExpandError, Warning, scope::TableId};
 
-/// Deepest nesting of an expression: of parentheses, unary operators, `not`,
-/// `**` exponents and `else` branches, and of operations, counted from the
-/// result down to each operand. A chain of one left-associative operator
-/// nests one level per operator, so `1+1+…+1` takes at most 65 terms.
+/// Deepest nesting of an expression: of parentheses, brackets, unary
+/// operators, `not`, `**` exponents and `else` branches, and of operations,
+/// counted from the result down to each operand. A chain of one
+/// left-associative operator nests one level per operator, so `1+1+…+1`
+/// takes at most 65 terms. It also bounds how many containers a value
+/// nests, a list in a list counting two.
 pub(crate) const MAX_EXPR_DEPTH: usize = 64;
 
 /// Largest string, in bytes, an expression may produce.
 pub(crate) const MAX_STRING_BYTES: usize = 16 << 20;
+
+/// Most elements a list, tuple or dict may hold.
+pub(crate) const MAX_SEQUENCE_LEN: usize = 1 << 20;
 
 /// What an expression sees of the expansion evaluating it.
 pub(crate) trait Env {
@@ -119,9 +124,13 @@ pub(crate) trait Env {
 /// [`ExpandError::UndefinedName`], [`ExpandError::ShadowedAttribute`],
 /// [`ExpandError::TypeMismatch`],
 /// [`ExpandError::DivisionByZero`], [`ExpandError::DomainError`],
-/// [`ExpandError::Overflow`] and [`ExpandError::SizeLimit`] carrying
-/// [`MAX_STRING_BYTES`]. The variants with an `expr` field name the
-/// expression without its surrounding whitespace.
+/// [`ExpandError::Overflow`], [`ExpandError::IndexOutOfRange`],
+/// [`ExpandError::MissingKey`], [`ExpandError::DuplicateKey`],
+/// [`ExpandError::ExpressionTooDeep`] for a value nesting more than
+/// [`MAX_EXPR_DEPTH`] containers, and [`ExpandError::SizeLimit`] carrying
+/// [`MAX_STRING_BYTES`] for a string or [`MAX_SEQUENCE_LEN`] for a list,
+/// tuple or dict. The variants with an `expr` field name the expression
+/// without its surrounding whitespace.
 pub(crate) fn evaluate(
     source: &str,
     env: &mut dyn Env,
@@ -130,6 +139,22 @@ pub(crate) fn evaluate(
     match read(source) {
         Ok(expr) => eval::eval(&expr, 0, env).map_err(|error| ExpandError::from((error, source))),
         Err(error) => Err(error),
+    }
+}
+
+/// `value`, which an operation has just built, after accounting for its
+/// [`footprint`](Value::footprint) with [`Env::produced`].
+///
+/// # Errors
+///
+/// The error of [`Env::produced`] as [`ExprError::Resolve`].
+fn account(
+    env: &mut dyn Env,
+    value: Value,
+) -> Result<Value, ExprError> {
+    match env.produced(value.footprint()) {
+        Ok(()) => Ok(value),
+        Err(error) => Err(ExprError::Resolve(Box::new(error))),
     }
 }
 
@@ -145,17 +170,22 @@ fn read(source: &str) -> Result<parse::Expr, ExpandError> {
 }
 
 /// The identifiers the expression `source` reads, in order, attribute
-/// names after `.` included; empty when `source` does not lex.
+/// names after `.` and comprehension targets included, keyword argument
+/// names (`k` in `dict(k=1)`) not; empty when `source` does not lex.
 pub(crate) fn names(source: &str) -> Vec<String> {
-    lex::lex(source.trim())
-        .map(|tokens| {
-            tokens
-                .into_iter()
-                .filter_map(|spanned| match spanned.token {
-                    lex::Token::Name(name) => Some(name.to_owned()),
-                    _ => None,
-                })
-                .collect()
+    let Ok(tokens) = lex::lex(source.trim()) else {
+        return Vec::new();
+    };
+    let keyword = lex::Token::Punct(lex::Punct::Assign);
+    let followers = tokens.iter().skip(1).map(Some).chain([None]);
+    tokens
+        .iter()
+        .zip(followers)
+        .filter_map(|(spanned, next)| match spanned.token {
+            lex::Token::Name(name) if next.is_none_or(|next| next.token != keyword) => {
+                Some(name.to_owned())
+            }
+            _ => None,
         })
-        .unwrap_or_default()
+        .collect()
 }

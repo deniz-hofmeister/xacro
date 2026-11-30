@@ -4,7 +4,7 @@
 use super::{Ctx, ExpandError};
 use crate::{
     dom::{Document, Node, NodeId},
-    expr::Env,
+    expr::{self, Env},
     text,
 };
 
@@ -56,8 +56,7 @@ impl Ctx<'_> {
 /// Whether `text` holds only characters that Python's `str.strip()`
 /// strips: Unicode whitespace and the separators `\x1c` to `\x1f`.
 pub(super) fn is_blank(text: &str) -> bool {
-    text.chars()
-        .all(|c| c.is_whitespace() || matches!(c, '\x1c'..='\x1f'))
+    text.chars().all(expr::is_space)
 }
 
 /// The text node that stops comment removal: two line feeds, created once

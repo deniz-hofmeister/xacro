@@ -1,11 +1,12 @@
 //! Expression values and Python's arithmetic and comparison on them.
 
 use super::{
-    ExprError, MAX_STRING_BYTES,
-    builtins::{Builtin, Module},
+    ExprError, MAX_EXPR_DEPTH, MAX_SEQUENCE_LEN, MAX_STRING_BYTES,
+    builtins::{Builtin, Method, Module},
+    format::repr,
 };
 use crate::scope::TableId;
-use std::{borrow::Cow, cmp::Ordering, rc::Rc};
+use std::{borrow::Cow, cmp::Ordering, collections::BTreeMap, iter, rc::Rc};
 
 /// A finite `f64`; the only way to build one is the checked [`Finite::new`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -38,6 +39,12 @@ pub(crate) enum Value {
     Float(Finite),
     /// A string.
     Str(Rc<str>),
+    /// A list.
+    List(Rc<Seq>),
+    /// A tuple.
+    Tuple(Rc<Seq>),
+    /// A dict.
+    Dict(Rc<Dict>),
     /// The namespace an include with `ns` defined: the table holding its
     /// properties, macros and inner namespaces.
     Namespace(TableId),
@@ -45,6 +52,9 @@ pub(crate) enum Value {
     Module(Module),
     /// A built-in function, such as `xacro.arg`.
     Builtin(Builtin),
+    /// A method of the string or dict it was read from, such as
+    /// `'a'.lower`.
+    Method(Method),
 }
 
 impl Value {
@@ -57,20 +67,24 @@ impl Value {
             Self::Int(_) => "int",
             Self::Float(_) => "float",
             Self::Str(_) => "str",
+            Self::List(_) => "list",
+            Self::Tuple(_) => "tuple",
+            Self::Dict(_) => "dict",
             Self::Namespace(_) => "NameSpace",
             Self::Module(_) => "module",
-            Self::Builtin(_) => "builtin_function_or_method",
+            Self::Builtin(_) | Self::Method(_) => "builtin_function_or_method",
         }
     }
 
-    /// The value's truth in Python: `None`, `False`, zero and the empty
-    /// string are false, every other number and string is true.
+    /// The value's truth in Python: `None`, `False`, zero and empty strings
+    /// and containers are false, every other number, string and container
+    /// is true.
     ///
     /// # Errors
     ///
     /// [`ExprError::TypeMismatch`] for a namespace, which Python would hold
-    /// true unless it is empty, and for a module or a function, which Python
-    /// would hold true merely for being an object.
+    /// true unless it is empty, and for a module, a function or a method,
+    /// which Python would hold true merely for being an object.
     pub(crate) fn truth(&self) -> Result<bool, ExprError> {
         match self {
             Self::None => Ok(false),
@@ -78,10 +92,252 @@ impl Value {
             Self::Int(value) => Ok(*value != 0),
             Self::Float(value) => Ok(value.get() != 0.0),
             Self::Str(value) => Ok(!value.is_empty()),
-            Self::Namespace(_) | Self::Module(_) | Self::Builtin(_) => {
+            Self::List(seq) | Self::Tuple(seq) => Ok(!seq.items().is_empty()),
+            Self::Dict(dict) => Ok(!dict.entries().is_empty()),
+            Self::Namespace(_) | Self::Module(_) | Self::Builtin(_) | Self::Method(_) => {
                 Err(mismatch("truth value", &[self]))
             }
         }
+    }
+
+    /// How many containers the value nests: zero for a value that is not a
+    /// container, one more than its deepest element for a container, and
+    /// that of its dict for a dict method.
+    fn depth(&self) -> usize {
+        match self {
+            Self::List(seq) | Self::Tuple(seq) => seq.depth,
+            Self::Dict(dict) | Self::Method(Method::Get(dict)) => dict.depth,
+            Self::None
+            | Self::Bool(_)
+            | Self::Int(_)
+            | Self::Float(_)
+            | Self::Str(_)
+            | Self::Namespace(_)
+            | Self::Module(_)
+            | Self::Builtin(_)
+            | Self::Method(_) => 0,
+        }
+    }
+
+    /// The bytes a value just built occupies of its own: a string's length,
+    /// or the size of a container's element slots. The values in a
+    /// container are shared, and each was counted where it was built.
+    #[must_use]
+    pub(crate) fn footprint(&self) -> usize {
+        let slot = size_of::<Self>();
+        match self {
+            Self::Str(text) => text.len(),
+            Self::List(seq) | Self::Tuple(seq) => seq.items().len().saturating_mul(slot),
+            Self::Dict(dict) => dict.entries().len().saturating_mul(2 * slot),
+            Self::None
+            | Self::Bool(_)
+            | Self::Int(_)
+            | Self::Float(_)
+            | Self::Namespace(_)
+            | Self::Module(_)
+            | Self::Builtin(_)
+            | Self::Method(_) => 0,
+        }
+    }
+
+    /// Whether the value can be a dict key: `None`, a bool, a number, a
+    /// string, or a tuple of such values.
+    fn is_hashable(&self) -> bool {
+        match self {
+            Self::None | Self::Bool(_) | Self::Int(_) | Self::Float(_) | Self::Str(_) => true,
+            Self::Tuple(seq) => seq.hashable,
+            Self::List(_)
+            | Self::Dict(_)
+            | Self::Namespace(_)
+            | Self::Module(_)
+            | Self::Builtin(_)
+            | Self::Method(_) => false,
+        }
+    }
+
+    /// Whether the value is, or holds at any depth, a namespace or a
+    /// method, which [`equals`] refuses to compare.
+    fn is_opaque(&self) -> bool {
+        match self {
+            Self::Namespace(_) | Self::Method(_) => true,
+            Self::List(seq) | Self::Tuple(seq) => seq.opaque,
+            Self::Dict(dict) => dict.opaque,
+            Self::None
+            | Self::Bool(_)
+            | Self::Int(_)
+            | Self::Float(_)
+            | Self::Str(_)
+            | Self::Module(_)
+            | Self::Builtin(_) => false,
+        }
+    }
+}
+
+/// [`ExprError::SequenceLimit`] if a container of `len` elements is too
+/// long.
+fn check_len(len: usize) -> Result<(), ExprError> {
+    if len > MAX_SEQUENCE_LEN {
+        Err(ExprError::SequenceLimit)
+    } else {
+        Ok(())
+    }
+}
+
+/// The depth of a container holding `values`.
+///
+/// # Errors
+///
+/// [`ExprError::TooDeep`] beyond [`MAX_EXPR_DEPTH`] nested containers, so
+/// writing, comparing and dropping a value recurse at most that deep.
+fn container_depth<'v>(values: impl Iterator<Item = &'v Value>) -> Result<usize, ExprError> {
+    let depth = values.map(Value::depth).max().unwrap_or(0) + 1;
+    if depth > MAX_EXPR_DEPTH {
+        Err(ExprError::TooDeep)
+    } else {
+        Ok(depth)
+    }
+}
+
+/// The elements of a list or a tuple: at most [`MAX_SEQUENCE_LEN`] values,
+/// in containers nested at most [`MAX_EXPR_DEPTH`] deep.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Seq {
+    /// The elements, in order.
+    items: Vec<Value>,
+    /// How many containers the sequence nests, itself included.
+    depth: usize,
+    /// Whether every element is hashable, so that the sequence is as a
+    /// tuple; kept so that a tuple sharing its elements at every level is
+    /// not walked once per path through it.
+    hashable: bool,
+    /// Whether an element is or holds a namespace or a method; kept for the
+    /// same reason.
+    opaque: bool,
+}
+
+impl Seq {
+    /// The sequence of `items`.
+    ///
+    /// # Errors
+    ///
+    /// [`ExprError::SequenceLimit`] for more than [`MAX_SEQUENCE_LEN`]
+    /// items, and [`ExprError::TooDeep`] when the sequence would nest more
+    /// than [`MAX_EXPR_DEPTH`] containers.
+    pub(crate) fn new(items: Vec<Value>) -> Result<Self, ExprError> {
+        check_len(items.len())?;
+        let depth = container_depth(items.iter())?;
+        let hashable = items.iter().all(Value::is_hashable);
+        let opaque = items.iter().any(Value::is_opaque);
+        Ok(Self {
+            items,
+            depth,
+            hashable,
+            opaque,
+        })
+    }
+
+    /// The elements, in order.
+    #[must_use]
+    pub(crate) fn items(&self) -> &[Value] {
+        &self.items
+    }
+}
+
+/// The entries of a dict, in insertion order: at most [`MAX_SEQUENCE_LEN`]
+/// of them, with hashable keys no two of which are equal, in containers
+/// nested at most [`MAX_EXPR_DEPTH`] deep.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Dict {
+    /// Each key with its value, in insertion order.
+    entries: Vec<(Value, Value)>,
+    /// How many containers the dict nests, itself included.
+    depth: usize,
+    /// Whether a value is or holds a namespace or a method.
+    opaque: bool,
+    /// The position in `entries` of each string key, so that string keys,
+    /// the only ones `dict(k=v)` gives, are found without a scan.
+    strings: BTreeMap<Rc<str>, usize>,
+}
+
+impl Dict {
+    /// The dict of `entries`, in their order.
+    ///
+    /// # Errors
+    ///
+    /// [`ExprError::TypeMismatch`] for a key that is not hashable,
+    /// [`ExprError::DuplicateKey`] carrying the text of a key equal (as
+    /// Python compares, so `1`, `1.0` and `True` are equal) to an earlier
+    /// one, where Python keeps the last value silently, and the errors of
+    /// [`Seq::new`] for its size and nesting.
+    pub(crate) fn new(entries: Vec<(Value, Value)>) -> Result<Self, ExprError> {
+        check_len(entries.len())?;
+        let mut strings = BTreeMap::new();
+        for (index, (key, _)) in entries.iter().enumerate() {
+            check_hashable(key)?;
+            // A string equals only a string; other keys are compared with
+            // the earlier keys that are not strings.
+            let mut repeated = false;
+            if let Value::Str(text) = key {
+                repeated = strings.insert(Rc::clone(text), index).is_some();
+            } else {
+                for (earlier, _) in entries.iter().take(index) {
+                    if !matches!(earlier, Value::Str(_)) && equals(earlier, key)? {
+                        repeated = true;
+                        break;
+                    }
+                }
+            }
+            if repeated {
+                return Err(ExprError::DuplicateKey { key: repr(key)? });
+            }
+        }
+        let depth = container_depth(entries.iter().flat_map(|(key, value)| [key, value]))?;
+        let opaque = entries.iter().any(|(_, value)| value.is_opaque());
+        Ok(Self {
+            entries,
+            depth,
+            opaque,
+            strings,
+        })
+    }
+
+    /// Each key with its value, in insertion order.
+    #[must_use]
+    pub(crate) fn entries(&self) -> &[(Value, Value)] {
+        &self.entries
+    }
+
+    /// The value of the key equal to `key`, if any.
+    ///
+    /// # Errors
+    ///
+    /// [`ExprError::TypeMismatch`] if `key` is not hashable.
+    pub(crate) fn get(
+        &self,
+        key: &Value,
+    ) -> Result<Option<&Value>, ExprError> {
+        check_hashable(key)?;
+        if let Value::Str(text) = key {
+            let found = self.strings.get(text).and_then(|&at| self.entries.get(at));
+            return Ok(found.map(|(_, value)| value));
+        }
+        for (candidate, value) in &self.entries {
+            if !matches!(candidate, Value::Str(_)) && equals(candidate, key)? {
+                return Ok(Some(value));
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// [`ExprError::TypeMismatch`] unless `key` can be a dict key.
+fn check_hashable(key: &Value) -> Result<(), ExprError> {
+    if key.is_hashable() {
+        Ok(())
+    } else {
+        Err(ExprError::TypeMismatch {
+            detail: format!("unhashable type {}", key.type_name()),
+        })
     }
 }
 
@@ -200,9 +456,13 @@ fn number(value: &Value) -> Option<Result<f64, ExprError>> {
         Value::None
         | Value::Bool(_)
         | Value::Str(_)
+        | Value::List(_)
+        | Value::Tuple(_)
+        | Value::Dict(_)
         | Value::Namespace(_)
         | Value::Module(_)
-        | Value::Builtin(_) => None,
+        | Value::Builtin(_)
+        | Value::Method(_) => None,
     }
 }
 
@@ -219,9 +479,13 @@ pub(crate) fn negate(value: &Value) -> Result<Value, ExprError> {
         Value::None
         | Value::Bool(_)
         | Value::Str(_)
+        | Value::List(_)
+        | Value::Tuple(_)
+        | Value::Dict(_)
         | Value::Namespace(_)
         | Value::Module(_)
-        | Value::Builtin(_) => Err(mismatch("unary -", &[value])),
+        | Value::Builtin(_)
+        | Value::Method(_) => Err(mismatch("unary -", &[value])),
     }
 }
 
@@ -236,9 +500,13 @@ pub(crate) fn plus(value: &Value) -> Result<Value, ExprError> {
         Value::None
         | Value::Bool(_)
         | Value::Str(_)
+        | Value::List(_)
+        | Value::Tuple(_)
+        | Value::Dict(_)
         | Value::Namespace(_)
         | Value::Module(_)
-        | Value::Builtin(_) => Err(mismatch("unary +", &[value])),
+        | Value::Builtin(_)
+        | Value::Method(_) => Err(mismatch("unary +", &[value])),
     }
 }
 
@@ -247,7 +515,8 @@ pub(crate) fn plus(value: &Value) -> Result<Value, ExprError> {
 /// Two ints give an int (checked), except that `/` and `**` with a negative
 /// exponent give a float. An int meeting a float converts exactly. `str + str`
 /// concatenates and `str * int` / `int * str` repeat, a negative count giving
-/// the empty string.
+/// the empty string; lists and tuples concatenate with their own kind and
+/// repeat alike.
 ///
 /// # Errors
 ///
@@ -257,7 +526,9 @@ pub(crate) fn plus(value: &Value) -> Result<Value, ExprError> {
 ///   float result, and an int beyond ±2⁵³ that has to become a float;
 /// - [`ExprError::Domain`] for a negative float raised to a non-integral
 ///   power, whose result is complex;
-/// - [`ExprError::SizeLimit`] for a string beyond [`MAX_STRING_BYTES`];
+/// - [`ExprError::SizeLimit`] for a string beyond [`MAX_STRING_BYTES`] and
+///   [`ExprError::SequenceLimit`] for a list or tuple beyond
+///   [`MAX_SEQUENCE_LEN`], both before it is built;
 /// - [`ExprError::TypeMismatch`] for any other pair of operands, bools
 ///   included.
 pub(crate) fn arith(
@@ -276,6 +547,22 @@ pub(crate) fn arith(
         {
             repeat(text, *count)
         }
+        (Value::List(a), Value::List(b)) if op == Arith::Add => {
+            Ok(Value::List(Rc::new(concat(a, b)?)))
+        }
+        (Value::Tuple(a), Value::Tuple(b)) if op == Arith::Add => {
+            Ok(Value::Tuple(Rc::new(concat(a, b)?)))
+        }
+        (Value::List(seq), Value::Int(count)) | (Value::Int(count), Value::List(seq))
+            if op == Arith::Mul =>
+        {
+            Ok(Value::List(Rc::new(repeat_items(seq, *count)?)))
+        }
+        (Value::Tuple(seq), Value::Int(count)) | (Value::Int(count), Value::Tuple(seq))
+            if op == Arith::Mul =>
+        {
+            Ok(Value::Tuple(Rc::new(repeat_items(seq, *count)?)))
+        }
         _ => match (number(left), number(right)) {
             (Some(a), Some(b)) => float_arith(op, a?, b?),
             _ => Err(mismatch(op.symbol(), &[left, right])),
@@ -284,7 +571,7 @@ pub(crate) fn arith(
 }
 
 /// [`ExprError::SizeLimit`] if a string of `len` bytes is too large.
-fn check_size(len: usize) -> Result<(), ExprError> {
+pub(crate) fn check_size(len: usize) -> Result<(), ExprError> {
     if len > MAX_STRING_BYTES {
         Err(ExprError::SizeLimit)
     } else {
@@ -300,6 +587,27 @@ fn repeat(
     let count = usize::try_from(count).unwrap_or(0);
     check_size(text.len().saturating_mul(count))?;
     Ok(Value::Str(text.repeat(count).into()))
+}
+
+/// The elements of `a` followed by those of `b`.
+fn concat(
+    a: &Seq,
+    b: &Seq,
+) -> Result<Seq, ExprError> {
+    check_len(a.items().len().saturating_add(b.items().len()))?;
+    Seq::new(a.items().iter().chain(b.items()).cloned().collect())
+}
+
+/// The elements of `seq` repeated `count` times; empty for a count below
+/// one.
+fn repeat_items(
+    seq: &Seq,
+    count: i64,
+) -> Result<Seq, ExprError> {
+    let count = usize::try_from(count).unwrap_or(0);
+    let len = seq.items().len().saturating_mul(count);
+    check_len(len)?;
+    Seq::new(seq.items().iter().cycle().take(len).cloned().collect())
 }
 
 /// `a op b` on two ints.
@@ -423,14 +731,32 @@ fn floor_mod(
 }
 
 /// Python's `left == right`: numbers compare by exact value (bools as 0 and
-/// 1), strings by content, `None` only with `None`, a module or function
-/// only with itself; other kinds are unequal.
+/// 1), strings by content, lists and tuples element by element with their
+/// own kind, dicts by their keys and the values of equal keys, `None` only
+/// with `None`, a module or function only with itself; other kinds are
+/// unequal.
+///
+/// # Errors
+///
+/// [`ExprError::TypeMismatch`] when a namespace or a method is compared, at
+/// any depth: Python would compare the contents of a namespace, unevaluated
+/// property text included, and a method by the identity of its object.
 pub(crate) fn equals(
     left: &Value,
     right: &Value,
-) -> bool {
+) -> Result<bool, ExprError> {
+    let opaque = |value: &Value| matches!(value, Value::Namespace(_) | Value::Method(_));
+    if opaque(left) || opaque(right) {
+        return Err(ExprError::TypeMismatch {
+            detail: format!(
+                "comparison of {} and {}",
+                left.type_name(),
+                right.type_name()
+            ),
+        });
+    }
     let (left, right) = (bool_as_int(left), bool_as_int(right));
-    match (&*left, &*right) {
+    Ok(match (&*left, &*right) {
         (Value::None, Value::None) => true,
         (Value::Str(a), Value::Str(b)) => a == b,
         (Value::Module(a), Value::Module(b)) => a == b,
@@ -442,8 +768,59 @@ pub(crate) fn equals(
         (Value::Int(n), Value::Float(x)) | (Value::Float(x), Value::Int(n)) => {
             int_equals_float(*n, x.get())
         }
+        // A container is equal to itself, as Python finds by identity before
+        // comparing elements; containers share their elements, so without
+        // this a list doubled as `[l, l]` again and again costs two
+        // comparisons more per level.
+        (Value::List(a), Value::List(b)) | (Value::Tuple(a), Value::Tuple(b)) => {
+            return if Rc::ptr_eq(a, b) && !a.opaque {
+                Ok(true)
+            } else {
+                items_equal(a.items(), b.items())
+            };
+        }
+        (Value::Dict(a), Value::Dict(b)) => {
+            return if Rc::ptr_eq(a, b) && !a.opaque {
+                Ok(true)
+            } else {
+                dicts_equal(a, b)
+            };
+        }
         _ => false,
+    })
+}
+
+/// Whether `a` and `b` have equal elements in the same order.
+fn items_equal(
+    a: &[Value],
+    b: &[Value],
+) -> Result<bool, ExprError> {
+    if a.len() != b.len() {
+        return Ok(false);
     }
+    for (x, y) in a.iter().zip(b) {
+        if !equals(x, y)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Whether `a` and `b` have equal keys with equal values, in any order.
+fn dicts_equal(
+    a: &Dict,
+    b: &Dict,
+) -> Result<bool, ExprError> {
+    if a.entries().len() != b.entries().len() {
+        return Ok(false);
+    }
+    for (key, value) in a.entries() {
+        match b.get(key)? {
+            Some(other) if equals(value, other)? => {}
+            _ => return Ok(false),
+        }
+    }
+    Ok(true)
 }
 
 /// Whether the int `n` and the finite float `x` are the same number.
@@ -498,11 +875,13 @@ fn compare_numbers(
 }
 
 /// Python's `left op right` for an ordering operator: ints and floats by
-/// value, strings by code point.
+/// value, strings by code point, and two lists or two tuples
+/// lexicographically: by the first elements that differ, else by length.
 ///
 /// # Errors
 ///
-/// [`ExprError::TypeMismatch`] for any other pair, bools included, and
+/// [`ExprError::TypeMismatch`] for any other pair, bools included, also as
+/// the first differing elements of two sequences, and
 /// [`ExprError::Overflow`] when an int beyond ±2⁵³ meets a float.
 pub(crate) fn order(
     op: Order,
@@ -514,25 +893,213 @@ pub(crate) fn order(
         (Value::Int(_) | Value::Float(_), Value::Int(_) | Value::Float(_)) => {
             compare_numbers(left, right)?
         }
+        (Value::List(a), Value::List(b)) | (Value::Tuple(a), Value::Tuple(b)) => {
+            for (x, y) in a.items().iter().zip(b.items()) {
+                if !equals(x, y)? {
+                    return order(op, x, y);
+                }
+            }
+            a.items().len().cmp(&b.items().len())
+        }
         _ => return Err(mismatch(op.symbol(), &[left, right])),
     };
     Ok(op.holds(ordering))
 }
 
-/// Python's `needle in haystack` for two strings: whether `needle` is a
-/// substring of `haystack`.
+/// Python's `needle in haystack`: a substring of a string, an element of a
+/// list or tuple equal to `needle`, or a key of a dict equal to it.
 ///
 /// # Errors
 ///
-/// [`ExprError::TypeMismatch`] unless both are strings.
+/// [`ExprError::TypeMismatch`] for a string haystack and a needle that is
+/// not a string, an unhashable needle in a dict, any other haystack, and
+/// the errors of [`equals`].
 pub(crate) fn contains(
     needle: &Value,
     haystack: &Value,
 ) -> Result<bool, ExprError> {
     match (needle, haystack) {
         (Value::Str(needle), Value::Str(haystack)) => Ok(haystack.contains(&**needle)),
+        (_, Value::List(seq) | Value::Tuple(seq)) => {
+            for item in seq.items() {
+                if equals(needle, item)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+        (_, Value::Dict(dict)) => Ok(dict.get(needle)?.is_some()),
         _ => Err(mismatch("in", &[needle, haystack])),
     }
+}
+
+/// The values a `for` takes from `value`: the characters of a string, each
+/// a string, the elements of a list or tuple, or the keys of a dict.
+///
+/// # Errors
+///
+/// [`ExprError::TypeMismatch`] for any other value.
+pub(crate) fn iterate(value: &Value) -> Result<Box<dyn Iterator<Item = Value> + '_>, ExprError> {
+    match value {
+        Value::Str(text) => Ok(Box::new(
+            text.chars().map(|c| Value::Str(c.to_string().into())),
+        )),
+        Value::List(seq) | Value::Tuple(seq) => Ok(Box::new(seq.items().iter().cloned())),
+        Value::Dict(dict) => Ok(Box::new(dict.entries().iter().map(|(key, _)| key.clone()))),
+        _ => Err(mismatch("iteration", &[value])),
+    }
+}
+
+/// The position `index` names in a sequence of `len` elements, counting
+/// from the end when negative.
+///
+/// # Errors
+///
+/// [`ExprError::IndexOutOfRange`] outside the sequence.
+fn position(
+    index: i64,
+    len: usize,
+) -> Result<usize, ExprError> {
+    let from_end = index < 0;
+    let offset = usize::try_from(index.unsigned_abs()).map_err(|_| ExprError::IndexOutOfRange)?;
+    let position = if from_end {
+        len.checked_sub(offset)
+    } else {
+        Some(offset).filter(|&offset| offset < len)
+    };
+    position.ok_or(ExprError::IndexOutOfRange)
+}
+
+/// Python's `container[index]`: the element of a list or tuple, or the
+/// character of a string, at an int `index`, counted from the end when
+/// negative; or the value of the key of a dict equal to `index`.
+///
+/// # Errors
+///
+/// [`ExprError::IndexOutOfRange`] for an index outside the sequence,
+/// [`ExprError::MissingKey`] carrying the text of a key the dict lacks,
+/// and [`ExprError::TypeMismatch`] for an index that is not an int (bools
+/// included), an unhashable key, or a container of another type.
+pub(crate) fn subscript(
+    container: &Value,
+    index: &Value,
+) -> Result<Value, ExprError> {
+    match (container, index) {
+        (Value::List(seq) | Value::Tuple(seq), Value::Int(index)) => {
+            let at = position(*index, seq.items().len())?;
+            seq.items()
+                .get(at)
+                .cloned()
+                .ok_or(ExprError::IndexOutOfRange)
+        }
+        (Value::Str(text), Value::Int(index)) => {
+            // Walk from the end the index counts from, so that `s[0]` and
+            // `s[-1]` read one character, not the whole string.
+            let offset =
+                usize::try_from(index.unsigned_abs()).map_err(|_| ExprError::IndexOutOfRange)?;
+            let found = if *index < 0 {
+                offset
+                    .checked_sub(1)
+                    .and_then(|at| text.chars().rev().nth(at))
+            } else {
+                text.chars().nth(offset)
+            };
+            found
+                .map(|c| Value::Str(c.to_string().into()))
+                .ok_or(ExprError::IndexOutOfRange)
+        }
+        (Value::Dict(dict), key) => match dict.get(key)? {
+            Some(value) => Ok(value.clone()),
+            None => Err(ExprError::MissingKey { key: repr(key)? }),
+        },
+        _ => Err(mismatch("subscript", &[container, index])),
+    }
+}
+
+/// Python's `container[lower:upper:step]` on a list, tuple or string: the
+/// elements (characters) from `lower` towards `upper`, excluded, every
+/// `step`-th; a missing bound is the start or end in the direction of the
+/// step (default 1), a negative bound counts from the end, and bounds
+/// beyond the sequence are clamped to it. The result has the container's
+/// type.
+///
+/// # Errors
+///
+/// [`ExprError::Domain`] for a zero step, and [`ExprError::TypeMismatch`]
+/// for a bound that is neither an int nor `None` (bools included) or a
+/// container of another type.
+pub(crate) fn slice(
+    container: &Value,
+    lower: &Value,
+    upper: &Value,
+    step: &Value,
+) -> Result<Value, ExprError> {
+    let bound = |value: &Value| match value {
+        Value::None => Ok(None),
+        Value::Int(n) => Ok(Some(*n)),
+        _ => Err(mismatch("slice", &[container, value])),
+    };
+    let (lower, upper, step) = (bound(lower)?, bound(upper)?, bound(step)?);
+    match container {
+        Value::List(seq) => {
+            let picked = slice_positions(seq.items().len(), lower, upper, step)?;
+            let items = picked.filter_map(|at| seq.items().get(at).cloned());
+            Ok(Value::List(Rc::new(Seq::new(items.collect())?)))
+        }
+        Value::Tuple(seq) => {
+            let picked = slice_positions(seq.items().len(), lower, upper, step)?;
+            let items = picked.filter_map(|at| seq.items().get(at).cloned());
+            Ok(Value::Tuple(Rc::new(Seq::new(items.collect())?)))
+        }
+        Value::Str(text) => {
+            let chars: Vec<char> = text.chars().collect();
+            let picked = slice_positions(chars.len(), lower, upper, step)?;
+            let sliced: String = picked.filter_map(|at| chars.get(at)).collect();
+            Ok(Value::Str(sliced.into()))
+        }
+        _ => Err(mismatch("slice", &[container])),
+    }
+}
+
+/// The positions the slice `lower:upper:step` picks from a sequence of
+/// `len` elements, in order.
+///
+/// # Errors
+///
+/// [`ExprError::Domain`] for a zero step.
+fn slice_positions(
+    len: usize,
+    lower: Option<i64>,
+    upper: Option<i64>,
+    step: Option<i64>,
+) -> Result<impl Iterator<Item = usize>, ExprError> {
+    let step = i128::from(step.unwrap_or(1));
+    if step == 0 {
+        return Err(ExprError::Domain { function: "slice" });
+    }
+    let len = i128::try_from(len).map_err(|_| ExprError::Overflow)?;
+    let backwards = step < 0;
+    // A bound counts from the end when negative and is clamped to the
+    // sequence: to `0..=len` going forwards, to `-1..len` going backwards,
+    // where `-1` stands before the first element.
+    let clamp = |bound: Option<i64>, default: i128| match bound {
+        None => default,
+        Some(bound) => {
+            let bound = i128::from(bound);
+            let bound = if bound < 0 { bound + len } else { bound };
+            if backwards {
+                bound.clamp(-1, len - 1)
+            } else {
+                bound.clamp(0, len)
+            }
+        }
+    };
+    let start = clamp(lower, if backwards { len - 1 } else { 0 });
+    let end = clamp(upper, if backwards { -1 } else { len });
+    let positions = iter::successors(Some(start), move |&at| Some(at + step))
+        .take_while(move |&at| if backwards { at > end } else { at < end })
+        .filter_map(|at| usize::try_from(at).ok());
+    Ok(positions)
 }
 
 #[cfg(test)]

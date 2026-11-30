@@ -1,34 +1,45 @@
 //! The tree-walking evaluator of parsed expressions.
 
 use super::{
-    Env, ExprError, builtins,
-    parse::{Compare, Expr},
-    value::{self, Arith, Value},
+    Env, ExprError, MAX_SEQUENCE_LEN, account, builtins,
+    parse::{Compare, Container, Expr, Target},
+    value::{self, Arith, Dict, Seq, Value},
 };
+use crate::{ExpandError, Warning, scope::TableId};
+use std::rc::Rc;
 
 /// Evaluates `expr`, which `nesting` operations enclose, with Python's
 /// semantics, looking each name up with [`Env::resolve`] first and among the global
 /// names when it finds none, given the name and the number of operations
-/// enclosing it. Each string an arithmetic operation produces is reported
-/// to [`Env::produced`].
+/// enclosing it. Each string, list, tuple or dict an operation builds is
+/// accounted for with [`Env::produced`].
 /// `and` and `or` return one of their operands and evaluate the right one
 /// only when it decides the result; `not` returns a bool; a comparison chain
 /// evaluates each operand at most once and stops at the first false link;
 /// a ternary evaluates only the selected branch; a call evaluates the
-/// function, then its arguments from left to right, then calls it. The
+/// function, then its arguments from left to right, then calls it; a
+/// display evaluates its elements from left to right, a dict's key before
+/// its value. A list comprehension evaluates its iterable once, then, for
+/// each of its values, binds the target names to it in a scope of their
+/// own, layered over the names `env` resolves, in which the condition and
+/// the element are evaluated; the names are unbound afterwards. The
 /// parser bounds the height of `expr`, and with it this recursion, by
 /// [`MAX_EXPR_DEPTH`](super::MAX_EXPR_DEPTH).
 ///
 /// # Errors
 ///
 /// The errors of the [`value`] operations, of global name lookup, of module
-/// members and of [`builtins::call`], and those of `env` as
-/// [`ExprError::Resolve`]. Attribute access on anything but a module or a
-/// namespace is [`ExprError::Unsupported`], and on a namespace, for a name
-/// its upstream object defines itself (`items`, `parent`, …),
+/// members and of [`builtins::method`] and [`builtins::call`], and those of
+/// `env` as [`ExprError::Resolve`]. Attribute access on anything but a
+/// module, a namespace, a string, a list, a tuple or a dict is
+/// [`ExprError::Unsupported`], and on a namespace, for a name its upstream
+/// object defines itself (`items`, `parent`, …),
 /// [`ExprError::ShadowedAttribute`]; the operand of `not`, `and`, `or` or a
-/// ternary condition that is a namespace, a module or a function, and `==`
-/// or `!=` with a namespace operand, are [`ExprError::TypeMismatch`].
+/// ternary condition that is a namespace, a module, a function or a method
+/// is [`ExprError::TypeMismatch`], and so is a comprehension value that a
+/// target of several names cannot unpack into them.
+/// [`ExprError::SequenceLimit`] for a comprehension of more than
+/// [`MAX_SEQUENCE_LEN`] elements.
 pub(crate) fn eval(
     expr: &Expr,
     nesting: usize,
@@ -41,7 +52,12 @@ pub(crate) fn eval(
         Expr::Literal(value) => Ok(value.clone()),
         Expr::Name(name) => name_value(name, nesting, env),
         Expr::Attribute { value, name } => attribute(value, name, inner, env),
-        Expr::Call { function, args } => call(function, args, inner, env),
+        Expr::Call {
+            function,
+            args,
+            keywords,
+        } => call(function, args, keywords, inner, env),
+        Expr::Container(container) => container_value(container, inner, env),
         Expr::Negate(operand) => unary(value::negate, operand, inner, env),
         Expr::Plus(operand) => unary(value::plus, operand, inner, env),
         Expr::Not(operand) => not(operand, inner, env),
@@ -97,9 +113,10 @@ const SHADOWED: [&str; 20] = [
     "_setitem",
 ];
 
-/// `value.name`: the member `name` of a module, or the property `name` of
+/// `value.name`: the member `name` of a module, the property `name` of
 /// a namespace, looked up from its table outwards and falling back to the
-/// global names; on any other value, attribute access is unsupported.
+/// global names, or the method `name` of a string, list, tuple or dict; on
+/// any other value, attribute access is unsupported.
 fn attribute(
     value: &Expr,
     name: &str,
@@ -116,16 +133,20 @@ fn attribute(
             Ok(None) => builtins::lookup(name),
             Err(error) => Err(ExprError::Resolve(Box::new(error))),
         },
+        value @ (Value::Str(_) | Value::List(_) | Value::Tuple(_) | Value::Dict(_)) => {
+            builtins::method(&value, name)
+        }
         _ => Err(ExprError::Unsupported {
             construct: format!("attribute .{name}"),
         }),
     }
 }
 
-/// `function(args…)`.
+/// `function(args…, name=value…)`.
 fn call(
     function: &Expr,
     args: &[Expr],
+    keywords: &[(String, Expr)],
     nesting: usize,
     env: &mut dyn Env,
 ) -> Result<Value, ExprError> {
@@ -134,7 +155,228 @@ fn call(
     for arg in args {
         values.push(eval(arg, nesting, env)?);
     }
-    builtins::call(&callee, &values, env)
+    let mut named = Vec::with_capacity(keywords.len());
+    for (name, arg) in keywords {
+        named.push((name.as_str(), eval(arg, nesting, env)?));
+    }
+    builtins::call(&callee, &values, &named, env)
+}
+
+/// A subscript, slice, display or comprehension; apart from [`eval`] to
+/// keep the frame [`eval`] puts on the stack at every level small.
+fn container_value(
+    container: &Container,
+    nesting: usize,
+    env: &mut dyn Env,
+) -> Result<Value, ExprError> {
+    match container {
+        Container::Subscript { value, index } => subscript(value, index, nesting, env),
+        Container::Slice {
+            value,
+            lower,
+            upper,
+            step,
+        } => slice(value, [lower, upper, step], nesting, env),
+        Container::List(items) => sequence(false, items, nesting, env),
+        Container::Tuple(items) => sequence(true, items, nesting, env),
+        Container::Dict(entries) => dict(entries, nesting, env),
+        Container::Comprehension {
+            element,
+            target,
+            iterable,
+            condition,
+        } => comprehension(
+            element,
+            target,
+            iterable,
+            condition.as_deref(),
+            nesting,
+            env,
+        ),
+    }
+}
+
+/// `value[index]`.
+fn subscript(
+    value: &Expr,
+    index: &Expr,
+    nesting: usize,
+    env: &mut dyn Env,
+) -> Result<Value, ExprError> {
+    let container = eval(value, nesting, env)?;
+    let index = eval(index, nesting, env)?;
+    value::subscript(&container, &index)
+}
+
+/// `value[lower:upper:step]`, a missing bound being `None`.
+fn slice(
+    value: &Expr,
+    bounds: [&Option<Box<Expr>>; 3],
+    nesting: usize,
+    env: &mut dyn Env,
+) -> Result<Value, ExprError> {
+    let container = eval(value, nesting, env)?;
+    let mut values = [Value::None, Value::None, Value::None];
+    for (slot, bound) in values.iter_mut().zip(bounds) {
+        if let Some(bound) = bound {
+            *slot = eval(bound, nesting, env)?;
+        }
+    }
+    let [lower, upper, step] = &values;
+    account(env, value::slice(&container, lower, upper, step)?)
+}
+
+/// The list display of `items`, or the tuple display if `tuple`.
+fn sequence(
+    tuple: bool,
+    items: &[Expr],
+    nesting: usize,
+    env: &mut dyn Env,
+) -> Result<Value, ExprError> {
+    let mut values = Vec::with_capacity(items.len());
+    for item in items {
+        values.push(eval(item, nesting, env)?);
+    }
+    let seq = Rc::new(Seq::new(values)?);
+    account(
+        env,
+        if tuple {
+            Value::Tuple(seq)
+        } else {
+            Value::List(seq)
+        },
+    )
+}
+
+/// The dict display of `entries`.
+fn dict(
+    entries: &[(Expr, Expr)],
+    nesting: usize,
+    env: &mut dyn Env,
+) -> Result<Value, ExprError> {
+    let mut values = Vec::with_capacity(entries.len());
+    for (key, value) in entries {
+        let key = eval(key, nesting, env)?;
+        values.push((key, eval(value, nesting, env)?));
+    }
+    account(env, Value::Dict(Rc::new(Dict::new(values)?)))
+}
+
+/// `[element for target in iterable if condition]`.
+fn comprehension(
+    element: &Expr,
+    target: &Target,
+    iterable: &Expr,
+    condition: Option<&Expr>,
+    nesting: usize,
+    env: &mut dyn Env,
+) -> Result<Value, ExprError> {
+    let iterable = eval(iterable, nesting, env)?;
+    let mut items = Vec::new();
+    for value in value::iterate(&iterable)? {
+        let mut scope = Bound {
+            names: bind(target, value)?,
+            outer: &mut *env,
+        };
+        if let Some(condition) = condition {
+            if !eval(condition, nesting, &mut scope)?.truth()? {
+                continue;
+            }
+        }
+        if items.len() == MAX_SEQUENCE_LEN {
+            return Err(ExprError::SequenceLimit);
+        }
+        items.push(eval(element, nesting, &mut scope)?);
+    }
+    account(env, Value::List(Rc::new(Seq::new(items)?)))
+}
+
+/// The names `target` binds to `value`, each with its value.
+///
+/// # Errors
+///
+/// [`ExprError::TypeMismatch`] when `target` has several names and `value`
+/// is not a string, list, tuple or dict with as many values to iterate.
+fn bind(
+    target: &Target,
+    item: Value,
+) -> Result<Vec<(&str, Value)>, ExprError> {
+    let names = match target {
+        Target::Name(name) => return Ok(vec![(name.as_str(), item)]),
+        Target::Unpack(names) => names,
+    };
+    let mismatch = || ExprError::TypeMismatch {
+        detail: format!("unpacking {} into {} names", item.type_name(), names.len()),
+    };
+    let values: Vec<Value> = value::iterate(&item)
+        .map_err(|_| mismatch())?
+        .take(names.len() + 1)
+        .collect();
+    if values.len() != names.len() {
+        return Err(mismatch());
+    }
+    Ok(names.iter().map(String::as_str).zip(values).collect())
+}
+
+/// The names a comprehension binds, layered over the environment `outer`
+/// that resolves every other name.
+struct Bound<'a> {
+    /// Each bound name with its value; a later one hides an earlier one.
+    names: Vec<(&'a str, Value)>,
+    /// The environment around the comprehension.
+    outer: &'a mut dyn Env,
+}
+
+impl Env for Bound<'_> {
+    /// The value of a bound `name`, else what the outer environment
+    /// resolves.
+    fn resolve(
+        &mut self,
+        name: &str,
+        nesting: usize,
+    ) -> Result<Option<Value>, ExpandError> {
+        match self.names.iter().rev().find(|(bound, _)| *bound == name) {
+            Some((_, value)) => Ok(Some(value.clone())),
+            None => self.outer.resolve(name, nesting),
+        }
+    }
+
+    fn resolve_in(
+        &mut self,
+        namespace: TableId,
+        name: &str,
+        nesting: usize,
+    ) -> Result<Option<Value>, ExpandError> {
+        self.outer.resolve_in(namespace, name, nesting)
+    }
+
+    fn abs_filename(
+        &mut self,
+        spec: &str,
+    ) -> Result<String, ExpandError> {
+        self.outer.abs_filename(spec)
+    }
+
+    fn produced(
+        &mut self,
+        bytes: usize,
+    ) -> Result<(), ExpandError> {
+        self.outer.produced(bytes)
+    }
+
+    fn report(
+        &mut self,
+        warning: Warning,
+    ) -> Result<(), ExpandError> {
+        self.outer.report(warning)
+    }
+
+    fn arg(
+        &mut self,
+        name: &str,
+    ) -> Result<String, ExpandError> {
+        self.outer.arg(name)
+    }
 }
 
 /// `op` applied to the value of `operand`.
@@ -156,7 +398,7 @@ fn not(
     Ok(Value::Bool(!eval(operand, nesting, env)?.truth()?))
 }
 
-/// `left op right`, reporting a string result to [`Env::produced`].
+/// `left op right`, accounting for its result with [`Env::produced`].
 fn arith(
     op: Arith,
     left: &Expr,
@@ -169,21 +411,16 @@ fn arith(
     combine(op, &left, &right, env)
 }
 
-/// `left op right` on values, reporting a string result to
-/// [`Env::produced`]; apart from [`arith`] to keep its temporaries off the
-/// recursion.
+/// `left op right` on values, accounting for the string, list or tuple it
+/// builds with [`Env::produced`]; apart from [`arith`] to keep its
+/// temporaries off the recursion.
 fn combine(
     op: Arith,
     left: &Value,
     right: &Value,
     env: &mut dyn Env,
 ) -> Result<Value, ExprError> {
-    let value = value::arith(op, left, right)?;
-    if let Value::Str(text) = &value {
-        env.produced(text.len())
-            .map_err(|error| ExprError::Resolve(Box::new(error)))?;
-    }
-    Ok(value)
+    account(env, value::arith(op, left, right)?)
 }
 
 /// `left and right` when `is_and`, else `left or right`: the left operand
@@ -237,28 +474,14 @@ fn ternary(
 }
 
 /// `left op right` for one link of a comparison chain.
-///
-/// `==` and `!=` with a namespace operand are a type error: Python would
-/// compare the contents of two namespaces, unevaluated property text
-/// included.
 fn compare(
     op: Compare,
     left: &Value,
     right: &Value,
 ) -> Result<bool, ExprError> {
-    let namespace = matches!(left, Value::Namespace(_)) || matches!(right, Value::Namespace(_));
-    if namespace && matches!(op, Compare::Eq | Compare::Ne) {
-        return Err(ExprError::TypeMismatch {
-            detail: format!(
-                "comparison of {} and {}",
-                left.type_name(),
-                right.type_name()
-            ),
-        });
-    }
     match op {
-        Compare::Eq => Ok(value::equals(left, right)),
-        Compare::Ne => Ok(!value::equals(left, right)),
+        Compare::Eq => value::equals(left, right),
+        Compare::Ne => value::equals(left, right).map(|equal| !equal),
         Compare::Order(order) => value::order(order, left, right),
         Compare::In => value::contains(left, right),
         Compare::NotIn => value::contains(left, right).map(|found| !found),

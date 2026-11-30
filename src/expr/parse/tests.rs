@@ -1,6 +1,6 @@
 //! Tests of the expression parser.
 
-use super::{Compare, Expr, parse};
+use super::{Compare, Container, Expr, Target, parse};
 use crate::expr::{
     ExprError, MAX_EXPR_DEPTH,
     lex::lex,
@@ -163,25 +163,35 @@ fn is_takes_only_none_on_its_right() {
 }
 
 #[test]
-fn complete_subscripts_displays_and_non_positional_arguments_are_unsupported() {
+fn complete_constructs_outside_the_subset_are_unsupported() {
     for (source, construct) in [
-        ("f(1, x=2)", "keyword argument"),
-        ("f(x=(1))", "keyword argument"),
         ("f(*a)", "starred argument"),
         ("f(1, **a)", "starred argument"),
         ("f(x for x in y)", "generator"),
-        ("g(f(x=1))", "keyword argument"),
-        ("a[0]", "subscript"),
-        ("a[1:2]", "subscript"),
-        ("[1, 2]", "list display"),
-        ("[x for x in y]", "list display"),
-        ("{'a': 1}", "dict or set display"),
-        ("{1}", "dict or set display"),
-        ("()", "tuple display"),
-        ("(1, 2)", "tuple display"),
-        ("(1,)", "tuple display"),
+        ("g(f(*x))", "starred argument"),
+        ("a[1, 2]", "subscript with several indices"),
+        ("a[1:2, 3]", "subscript with several indices"),
+        ("[*a]", "starred element"),
+        ("(1, *a)", "starred element"),
+        ("{**a}", "starred element"),
+        ("{1}", "set display"),
+        ("{1, 2}", "set display"),
+        ("{x for x in y}", "set comprehension"),
+        ("{x: 1 for x in y}", "dict comprehension"),
         ("(x for x in y)", "generator"),
-        ("1 + [(1), {2: (3)}]", "list display"),
+        (
+            "[x for x in y for z in w]",
+            "comprehension with several clauses",
+        ),
+        (
+            "[x for x in y if a if b]",
+            "comprehension with several clauses",
+        ),
+        ("[x for a.b in y]", "comprehension target"),
+        ("[x for a[0] in y]", "comprehension target"),
+        ("[x for [a, b] in y]", "comprehension target"),
+        ("[x for *a in y]", "comprehension target"),
+        ("1 + [(1), {2: (3)}, {4}]", "set display"),
     ] {
         assert_eq!(ast(source), unsupported(construct), "{source}");
     }
@@ -194,7 +204,131 @@ fn call(
     Expr::Call {
         function: Box::new(function),
         args,
+        keywords: Vec::new(),
     }
+}
+
+#[test]
+fn calls_take_keyword_arguments_after_positional_ones() {
+    assert_eq!(
+        ast("f(1, a=2, b=x,)"),
+        Ok(Expr::Call {
+            function: Box::new(name("f")),
+            args: vec![int(1)],
+            keywords: vec![("a".into(), int(2)), ("b".into(), name("x"))],
+        })
+    );
+    assert_eq!(ast("f(a=1, 2)"), syntax(7));
+    assert_eq!(ast("f(a=1, a=2)"), syntax(7));
+}
+
+#[test]
+fn subscripts_and_slices_parse_with_optional_bounds() {
+    assert_eq!(
+        ast("a[-1]"),
+        Ok(Expr::Container(Container::Subscript {
+            value: Box::new(name("a")),
+            index: Box::new(Expr::Negate(Box::new(int(1)))),
+        }))
+    );
+    let slice = |lower, upper, step| {
+        Ok(Expr::Container(Container::Slice {
+            value: Box::new(name("a")),
+            lower,
+            upper,
+            step,
+        }))
+    };
+    assert_eq!(ast("a[:]"), slice(None, None, None));
+    assert_eq!(ast("a[::]"), slice(None, None, None));
+    assert_eq!(ast("a[1:]"), slice(Some(Box::new(int(1))), None, None));
+    assert_eq!(ast("a[:2]"), slice(None, Some(Box::new(int(2))), None));
+    assert_eq!(ast("a[::3]"), slice(None, None, Some(Box::new(int(3)))));
+    assert_eq!(
+        ast("a[1:2:3]"),
+        slice(
+            Some(Box::new(int(1))),
+            Some(Box::new(int(2))),
+            Some(Box::new(int(3)))
+        )
+    );
+    assert_eq!(
+        ast("a[0][1]"),
+        Ok(Expr::Container(Container::Subscript {
+            value: Box::new(Expr::Container(Container::Subscript {
+                value: Box::new(name("a")),
+                index: Box::new(int(0)),
+            })),
+            index: Box::new(int(1)),
+        }))
+    );
+}
+
+#[test]
+fn displays_parse_with_optional_trailing_commas() {
+    assert_eq!(ast("[]"), Ok(Expr::Container(Container::List(vec![]))));
+    assert_eq!(
+        ast("[1, x,]"),
+        Ok(Expr::Container(Container::List(vec![int(1), name("x")])))
+    );
+    assert_eq!(ast("()"), Ok(Expr::Container(Container::Tuple(vec![]))));
+    assert_eq!(
+        ast("(1,)"),
+        Ok(Expr::Container(Container::Tuple(vec![int(1)])))
+    );
+    assert_eq!(
+        ast("(1, 2)"),
+        Ok(Expr::Container(Container::Tuple(vec![int(1), int(2)])))
+    );
+    assert_eq!(ast("(1)"), Ok(int(1)));
+    assert_eq!(ast("{}"), Ok(Expr::Container(Container::Dict(vec![]))));
+    assert_eq!(
+        ast("{1: x, 'a': 2,}"),
+        Ok(Expr::Container(Container::Dict(vec![
+            (int(1), name("x")),
+            (Expr::Literal(Value::Str("a".into())), int(2)),
+        ])))
+    );
+}
+
+#[test]
+fn comprehensions_bind_a_name_or_unpack_several() {
+    let comprehension = |target, condition| {
+        Ok(Expr::Container(Container::Comprehension {
+            element: Box::new(name("x")),
+            target,
+            iterable: Box::new(name("y")),
+            condition,
+        }))
+    };
+    assert_eq!(
+        ast("[x for x in y]"),
+        comprehension(Target::Name("x".into()), None)
+    );
+    assert_eq!(
+        ast("[x for (x) in y if x]"),
+        comprehension(Target::Name("x".into()), Some(Box::new(name("x"))))
+    );
+    let pair = || Target::Unpack(vec!["x".into(), "z".into()]);
+    assert_eq!(ast("[x for x, z in y]"), comprehension(pair(), None));
+    assert_eq!(ast("[x for (x, z,) in y]"), comprehension(pair(), None));
+    assert_eq!(
+        ast("[x for x, in y]"),
+        comprehension(Target::Unpack(vec!["x".into()]), None)
+    );
+}
+
+#[test]
+fn displays_and_trailers_nest_up_to_the_limit() {
+    let lists = |depth: usize| format!("{}1{}", "[".repeat(depth), "]".repeat(depth));
+    assert!(ast(&lists(MAX_EXPR_DEPTH - 1)).is_ok());
+    assert_eq!(ast(&lists(MAX_EXPR_DEPTH + 1)), Err(ExprError::TooDeep));
+    let subscripts = |count: usize| format!("x{}", "[0]".repeat(count));
+    assert!(ast(&subscripts(MAX_EXPR_DEPTH)).is_ok());
+    assert_eq!(
+        ast(&subscripts(MAX_EXPR_DEPTH + 1)),
+        Err(ExprError::TooDeep)
+    );
 }
 
 #[test]
@@ -259,6 +393,9 @@ fn an_unclosed_or_mismatched_bracket_is_a_syntax_error() {
         ("a[0)", 3),
         ("(1 2)", 3),
         ("(1", 2),
+        ("{1:", 3),
+        ("[x for x in", 11),
+        ("a[1:", 4),
     ] {
         assert_eq!(ast(source), syntax(offset), "{source}");
     }
@@ -273,6 +410,13 @@ fn tokens_that_do_not_fit_the_grammar_are_syntax_errors() {
         ("a = 1", 2),
         ("not", 3),
         ("a not b", 6),
+        ("a[]", 2),
+        ("a[1:2:3:4]", 7),
+        ("{1: 2, 3}", 8),
+        ("[x for 1 in y]", 7),
+        ("[x for x y]", 9),
+        ("[x for x in y if a else b]", 19),
+        ("1, 2", 1),
     ] {
         assert_eq!(ast(source), syntax(offset), "{source}");
     }

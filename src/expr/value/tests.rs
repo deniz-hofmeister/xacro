@@ -1,6 +1,7 @@
 //! Tests of values and their operations.
 
-use super::{Arith, ExprError, Finite, Value, arith, exact_f64, floor_mod};
+use super::{Arith, Dict, ExprError, Finite, Seq, Value, arith, exact_f64, floor_mod};
+use std::rc::Rc;
 
 fn float(value: f64) -> Value {
     Value::Float(Finite::new(value).unwrap())
@@ -51,6 +52,12 @@ fn truth_follows_python() {
         (float(1e-300), true),
         (Value::Str("".into()), false),
         (Value::Str("0".into()), true),
+        (Value::List(Rc::new(Seq::new(vec![]).unwrap())), false),
+        (
+            Value::Tuple(Rc::new(Seq::new(vec![Value::None]).unwrap())),
+            true,
+        ),
+        (Value::Dict(Rc::new(Dict::new(vec![]).unwrap())), false),
     ] {
         assert_eq!(value.truth(), Ok(truth), "{value:?}");
     }

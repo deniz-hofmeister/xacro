@@ -10,10 +10,10 @@ Releases up to and including 0.1.3 predate this file.
 
 The processing core is being rewritten: expansion is a single in-order pass
 over the crate's own XML document model. Every name in a `${…}`
-expression that no property defines, other than the `xacro` module and its
-functions `arg`, `abs_filename`, `message`, `warning`, `error`, `fatal`
-and `print_location`, is reported as undefined or unsupported, until its
-feature lands.
+expression that no property defines, other than `len`, `dict` and the
+`xacro` module and its functions `arg`, `abs_filename`, `message`,
+`warning`, `error`, `fatal` and `print_location`, is reported as undefined
+or unsupported, until its feature lands.
 
 ### Breaking
 
@@ -197,7 +197,34 @@ feature lands.
   `Warning::PrintLocation`, each carrying the files and macro calls in
   progress; their text is the arguments' text joined by single spaces, and
   each returns an empty string. `xacro.fatal(…)` stops expansion with
-  `ExpandError::Fatal`. Arguments are positional only.
+  `ExpandError::Fatal`. The keyword argument `print_location` of
+  `message`, `warning` and `print_location` adds (or, for `warning`,
+  drops) the `Warning::PrintLocation`; `xacro.error` accepts it with no
+  effect, its error carrying the location already. Their other keyword
+  arguments (`file`, `alt_text`, `color`) are unsupported and any other
+  is a type error, where upstream ignores it.
+- Lists, tuples and dicts in `${…}`: displays (`[a, b]`, `(a,)`, `()`,
+  `{k: v}`; a `}` still ends `${…}`, as upstream, so a dict display
+  cannot be written in a document: dicts come from `dict(k=v, …)`),
+  subscripts with negative indices, slices, `in`, `+` and `*`, comparisons, list
+  comprehensions with one `for`, an optional `if` and a target of one or
+  several names (bound in a scope of their own, so they do not leak), and
+  `len`. Properties and macro arguments keep them as values. They are
+  written as Python's `repr` writes them, with `true` / `false` for bools
+  and `None` for `None` inside them. Strings have the methods `lower()`,
+  `split(sep=None, maxsplit=-1)`, `startswith(prefix)` and
+  `rstrip(chars=None)`, and dicts `get(key, default=None)`; every other
+  attribute of a string or container is unsupported. Only `dict`,
+  `str.split` and the message functions take keyword arguments; any other
+  keyword argument is a type error.
+- A keyword repeated in `dict(k=v, …)`, or in any call, is a syntax
+  error (`ExpressionSyntax`), as in Python. An unhashable key, a
+  container used as a condition, an index that is not an int (bools
+  included), a zero slice step and `str.split('')` are errors too.
+- A list, tuple or dict holds at most 1,048,576 elements
+  (`SizeLimit`), and containers nest at most 64 deep
+  (`ExpressionTooDeep`); each container built counts its element slots
+  against the 256 MiB an expansion may produce.
 - `xacro:eval-comments`: after a comment containing it, comments are
   evaluated as text until the next element or text that is not blank, or
   a comment containing `xacro:eval-comments:off`; the marker comments are
@@ -215,7 +242,7 @@ feature lands.
   an expression is evaluated as text first, so `$(…)` splices into it.
   Results that Python would compute differently or not at all are errors:
   integer overflow, non-finite floats, complex powers, bools in arithmetic
-  or ordering, `None` reaching the output, calls, containers and names
+  or ordering, `None` reaching the output, and names and constructs
   outside the supported subset. Expressions nest at most 64 levels, where
   each operator of a chain such as `1+1+…+1` counts as one level, so such a
   chain takes at most 65 operands; strings hold at most 16 MiB.
@@ -234,9 +261,9 @@ feature lands.
   output depends only on the document and the options. `$(env)` of a
   variable not given is an error (`UndefinedEnv`), and both are an error
   under `XacroOptions::without_environment` (`EnvironmentNotProvided`).
-- Function calls with positional arguments in `${…}`, and the `xacro`
+- Function calls in `${…}`, and the `xacro`
   module with `xacro.arg(name)`, the argument's text as a string. Every
-  `xacro.*` member not listed in this section, keyword and starred
+  `xacro.*` member not listed in this section and starred
   arguments are unsupported;
   calling anything but a function is a type error, and so is the truth
   value of a module or function.
