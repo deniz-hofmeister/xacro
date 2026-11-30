@@ -73,4 +73,37 @@ impl Document {
     ) -> Option<&mut Node> {
         self.nodes.get_mut(id.0)
     }
+
+    /// Adds `node` to the arena, attached nowhere.
+    pub(crate) fn create(
+        &mut self,
+        node: Node,
+    ) -> NodeId {
+        let id = NodeId(self.nodes.len());
+        self.nodes.push(node);
+        id
+    }
+
+    /// The children of `parent`; empty unless it is an element.
+    pub(crate) fn children(
+        &self,
+        parent: NodeId,
+    ) -> &[NodeId] {
+        match self.node(parent) {
+            Some(Node::Element { children, .. }) => children,
+            _ => &[],
+        }
+    }
+
+    /// The children of `parent`, for editing; `None` unless it is an
+    /// element.
+    pub(crate) fn children_mut(
+        &mut self,
+        parent: NodeId,
+    ) -> Option<&mut Vec<NodeId>> {
+        match self.node_mut(parent) {
+            Some(Node::Element { children, .. }) => Some(children),
+            _ => None,
+        }
+    }
 }

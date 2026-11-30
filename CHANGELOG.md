@@ -9,9 +9,10 @@ Releases up to and including 0.1.3 predate this file.
 ## [Unreleased]
 
 The processing core is being rewritten: expansion is a single in-order pass
-over the crate's own XML document model. Every `xacro:` element is still
-reported as an undefined macro, and every name in a `${…}` expression as
-undefined or unsupported, until its feature lands.
+over the crate's own XML document model. Every `xacro:` element other than
+`xacro:property` is still reported as an undefined macro, and every name in
+a `${…}` expression that no property defines as undefined or unsupported,
+until its feature lands.
 
 ### Breaking
 
@@ -38,9 +39,34 @@ undefined or unsupported, until its feature lands.
 - **Silent:** a float becoming text is written as Python's `repr`
   (`21.0`, `1e-05`, `0.30000000000000004`); float `**` is computed with the
   `libm` crate, so it can differ from Python on glibc in the last digit.
+- Property definitions that upstream xacro accepts silently or with a
+  printed warning are errors: removing a property the current scope does
+  not define (upstream removes it from enclosing scopes, warns for a
+  global, or defines an empty block), a `default` for one of upstream's
+  global names, `default` with `scope`, an explicit `lazy_eval="true"` with
+  `scope="parent"` or `"global"`, an unknown `scope`, `scope="parent"` at
+  the top level, `scope` or `lazy_eval` on a removal, content inside a
+  property with a value, unknown attributes, and non-ASCII property names.
+- Stored numeric text with a leading zero (`007`, which Python's `int()`
+  reads as 7 but a Python literal rejects; `00` and `00.5` alike) or with
+  non-ASCII digits or whitespace is an error, as is a number that is not
+  a finite 64-bit value (`nan`, `inf`, `1e400`, ints beyond `i64`).
+- **Silent:** a property `remove` deletes the property from the current scope
+  only, where upstream xacro deletes it from every enclosing scope too.
 
 ### Added
 
+- `xacro:property` with `value`, `default`, `remove`, `scope` and
+  `lazy_eval`. Properties are evaluated lazily by default, at first use and
+  in the scope that defines them, and keep their value; stored text is
+  coerced to an int, float or bool where Python's `int()` or `float()` or
+  the words `true` / `True` / `false` / `False` read it (so `1.50` is written
+  `1.5`), and `'…'` quotes are removed. A cycle of properties is an error
+  naming the chain. Lazy resolutions in progress count at most 64 levels,
+  one each plus one per operator enclosing the name resolved.
+  `Warning::RedefinedGlobal` reports a property named like one of upstream
+  xacro's globals. Comments directly before a property are removed, as
+  upstream does.
 - `${…}` expressions over `None`, bools, 64-bit ints, finite floats and
   strings, with Python's semantics: true division, floor division and
   modulo, right-associative `**`, chained comparisons, `in` on strings,

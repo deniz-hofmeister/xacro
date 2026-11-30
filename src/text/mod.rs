@@ -130,7 +130,7 @@ fn eval_token(
         Token::Text(piece) | Token::Escaped(piece) => Ok(Value::Str(piece.into())),
         Token::Expr(source) => {
             let source = eval_string(ctx, source)?;
-            expr::evaluate(&source)
+            expr::evaluate(&source, &mut |name, nesting| ctx.resolve(name, nesting))
         }
         Token::Extension(body) => {
             let body = eval_string(ctx, body)?;

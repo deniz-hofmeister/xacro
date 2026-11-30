@@ -94,17 +94,23 @@ const UPSTREAM_GLOBALS: &[&str] = &[
     "ulp",
 ];
 
+/// Whether `name` is one of upstream xacro's global names
+/// ([`UPSTREAM_GLOBALS`]), whether or not this crate resolves it.
+pub(crate) fn is_upstream_global(name: &str) -> bool {
+    UPSTREAM_GLOBALS.contains(&name)
+}
+
 /// Resolves the global `name`.
 ///
-/// No global resolves yet: the crate's global table is empty until
-/// properties and built-in functions land.
+/// No global resolves yet: the crate's global table is empty until the
+/// built-in functions land.
 ///
 /// # Errors
 ///
 /// [`ExprError::Unsupported`] for a name in [`UPSTREAM_GLOBALS`], and
 /// [`ExprError::UndefinedName`] for any other.
 pub(crate) fn lookup(name: &str) -> Result<Value, ExprError> {
-    if UPSTREAM_GLOBALS.contains(&name) {
+    if is_upstream_global(name) {
         Err(ExprError::Unsupported {
             construct: format!("name {name}"),
         })

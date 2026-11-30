@@ -6,8 +6,10 @@ use crate::ExpandError;
 /// Why an expression could not be evaluated or written as text.
 ///
 /// Each variant becomes the [`ExpandError`] of the same name once the
-/// expression text is known, at the `${…}` boundary.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// expression text is known, at the `${…}` boundary; [`ExprError::NotBoolean`]
+/// takes that text as its condition, and [`ExprError::Resolve`] carries an
+/// [`ExpandError`] already.
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ExprError {
     /// The expression does not parse.
     Syntax {
@@ -57,6 +59,19 @@ pub(crate) enum ExprError {
         /// The value's type.
         type_name: &'static str,
     },
+    /// A literal reads as a number in more than one way.
+    AmbiguousLiteral {
+        /// The literal.
+        value: String,
+    },
+    /// A condition's value is not a boolean.
+    NotBoolean {
+        /// The value's text.
+        value: String,
+    },
+    /// Resolving a name failed, as when the text of a lazily evaluated
+    /// property does not evaluate; the error is passed on unchanged.
+    Resolve(Box<ExpandError>),
 }
 
 impl From<(ExprError, &str)> for ExpandError {
@@ -86,6 +101,12 @@ impl From<(ExprError, &str)> for ExpandError {
                 expr,
                 type_name: type_name.into(),
             },
+            ExprError::AmbiguousLiteral { value } => Self::AmbiguousLiteral { value },
+            ExprError::NotBoolean { value } => Self::NotBoolean {
+                condition: expr,
+                value,
+            },
+            ExprError::Resolve(error) => *error,
         }
     }
 }

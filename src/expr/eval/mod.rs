@@ -1,13 +1,16 @@
 //! The tree-walking evaluator of parsed expressions.
 
 use super::{
-    ExprError, builtins,
+    ExprError, Resolve, builtins,
     parse::{Compare, Expr},
     value::{self, Value},
 };
 
-/// Evaluates `expr` with Python's semantics.
+/// Evaluates `expr`, which `nesting` operations enclose, with Python's
+/// semantics, looking each name up with `resolve` first and among the global
+/// names when it finds none.
 ///
+/// `resolve` is given the name and the number of operations enclosing it.
 /// `and` and `or` return one of their operands and evaluate the right one
 /// only when it decides the result; `not` returns a bool; a comparison chain
 /// evaluates each operand at most once and stops at the first false link;
@@ -17,42 +20,56 @@ use super::{
 ///
 /// # Errors
 ///
-/// The errors of the [`value`] operations and of name lookup. Evaluating
+/// The errors of the [`value`] operations and of global name lookup, and
+/// those of `resolve` as [`ExprError::Resolve`]. Evaluating
 /// attribute access is [`ExprError::Unsupported`].
-pub(crate) fn eval(expr: &Expr) -> Result<Value, ExprError> {
+pub(crate) fn eval(
+    expr: &Expr,
+    nesting: usize,
+    resolve: &mut Resolve<'_>,
+) -> Result<Value, ExprError> {
+    let inner = nesting + 1;
     match expr {
         Expr::Literal(value) => Ok(value.clone()),
-        Expr::Name(name) => builtins::lookup(name),
+        Expr::Name(name) => match resolve(name, nesting) {
+            Ok(Some(value)) => Ok(value),
+            Ok(None) => builtins::lookup(name),
+            Err(error) => Err(ExprError::Resolve(Box::new(error))),
+        },
         Expr::Attribute { value, name } => {
-            eval(value)?;
+            eval(value, inner, resolve)?;
             Err(ExprError::Unsupported {
                 construct: format!("attribute .{name}"),
             })
         }
-        Expr::Negate(operand) => value::negate(&eval(operand)?),
-        Expr::Plus(operand) => value::plus(&eval(operand)?),
-        Expr::Not(operand) => Ok(Value::Bool(!eval(operand)?.is_true())),
-        Expr::Arith { op, left, right } => value::arith(*op, &eval(left)?, &eval(right)?),
+        Expr::Negate(operand) => value::negate(&eval(operand, inner, resolve)?),
+        Expr::Plus(operand) => value::plus(&eval(operand, inner, resolve)?),
+        Expr::Not(operand) => Ok(Value::Bool(!eval(operand, inner, resolve)?.is_true())),
+        Expr::Arith { op, left, right } => value::arith(
+            *op,
+            &eval(left, inner, resolve)?,
+            &eval(right, inner, resolve)?,
+        ),
         Expr::And(left, right) => {
-            let left = eval(left)?;
+            let left = eval(left, inner, resolve)?;
             if left.is_true() {
-                eval(right)
+                eval(right, inner, resolve)
             } else {
                 Ok(left)
             }
         }
         Expr::Or(left, right) => {
-            let left = eval(left)?;
+            let left = eval(left, inner, resolve)?;
             if left.is_true() {
                 Ok(left)
             } else {
-                eval(right)
+                eval(right, inner, resolve)
             }
         }
         Expr::Compare { first, rest } => {
-            let mut left = eval(first)?;
+            let mut left = eval(first, inner, resolve)?;
             for (op, right) in rest {
-                let right = eval(right)?;
+                let right = eval(right, inner, resolve)?;
                 if !compare(*op, &left, &right)? {
                     return Ok(Value::Bool(false));
                 }
@@ -65,15 +82,14 @@ pub(crate) fn eval(expr: &Expr) -> Result<Value, ExprError> {
             then,
             otherwise,
         } => {
-            if eval(condition)?.is_true() {
-                eval(then)
+            if eval(condition, inner, resolve)?.is_true() {
+                eval(then, inner, resolve)
             } else {
-                eval(otherwise)
+                eval(otherwise, inner, resolve)
             }
         }
     }
 }
-
 /// `left op right` for one link of a comparison chain.
 fn compare(
     op: Compare,

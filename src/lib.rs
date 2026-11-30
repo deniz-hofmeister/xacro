@@ -6,8 +6,9 @@
 //! full ROS 2 xacro coverage is in progress: `$(arg)`, `$(find)` and
 //! `$(cwd)` are substituted, and `${…}` expressions over numbers, strings,
 //! bools and `None` are evaluated with Python's semantics (bools are written
-//! `true` / `false`, floats as Python's `repr`), while every `xacro:`
-//! element is still an undefined macro and no name is defined yet.
+//! `true` / `false`, floats as Python's `repr`). `xacro:property` defines
+//! properties, evaluated lazily, that expressions read, while every other
+//! `xacro:` element is still an undefined macro.
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 #![warn(missing_debug_implementations)]
@@ -25,8 +26,10 @@
 mod dom;
 mod engine;
 mod expr;
+mod literal;
 mod options;
 mod path;
+mod scope;
 mod subst;
 mod text;
 

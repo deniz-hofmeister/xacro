@@ -1,7 +1,9 @@
 //! The single in-order pass that expands a document.
 
+mod comments;
 mod diagnostic;
 mod error;
+mod property;
 
 pub use diagnostic::{Diagnostic, Expansion, Warning};
 pub use error::{ExpandError, Location, MacroFrame, XacroError};
@@ -13,13 +15,25 @@ use crate::{
         read::{self, Declared},
         write,
     },
+    scope::Scopes,
     text,
 };
+use comments::Marker;
 use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
 };
+
+/// Most levels of lazy property resolution in progress at once: each
+/// resolution counts one level, plus one for each operation enclosing the
+/// name it resolves in the expression that reads it.
+///
+/// A level nests at most about 11 KiB of stack in a debug build on x86-64
+/// (a resolution reached from inside a `$(…)`), and an operation about
+/// 3 KiB, so this many, beside the deepest XML nesting and expression, fit
+/// on a 2 MiB thread with a quarter of it to spare.
+pub(crate) const MAX_DEPTH: usize = 64;
 
 /// Expands the file at `path`; see [`process_file`](crate::process_file).
 pub(crate) fn expand_file(
@@ -97,6 +111,13 @@ pub(crate) struct Ctx<'o> {
     files: Vec<Option<PathBuf>>,
     /// Diagnostics in the order they occurred.
     diagnostics: Vec<Diagnostic>,
+    /// The symbol tables.
+    symbols: Scopes,
+    /// The text node that stops comment removal.
+    marker: Marker,
+    /// The levels of the lazy property resolutions in progress, counted as
+    /// [`MAX_DEPTH`] counts them.
+    depth: usize,
 }
 
 impl<'o> Ctx<'o> {
@@ -105,7 +126,7 @@ impl<'o> Ctx<'o> {
         options: &'o XacroOptions,
         base_dir: Option<PathBuf>,
         files: Vec<Option<PathBuf>>,
-        doc: Document,
+        mut doc: Document,
     ) -> Self {
         let args = options
             .args()
@@ -118,6 +139,7 @@ impl<'o> Ctx<'o> {
                 (name.clone(), state)
             })
             .collect();
+        let marker = Marker::new(&mut doc);
         Self {
             options,
             base_dir,
@@ -125,6 +147,9 @@ impl<'o> Ctx<'o> {
             args,
             files,
             diagnostics: Vec::new(),
+            symbols: Scopes::new(),
+            marker,
+            depth: 0,
         }
     }
 
@@ -154,13 +179,18 @@ impl<'o> Ctx<'o> {
             .map(|(name, _)| name.clone())
             .collect();
         for name in unused {
-            let location = self.location();
-            self.diagnostics.push(Diagnostic {
-                location,
-                warning: Warning::UnusedArgument { name },
-            });
+            self.warn(Warning::UnusedArgument { name });
         }
         Ok(())
+    }
+
+    /// Records `warning` at the current location.
+    fn warn(
+        &mut self,
+        warning: Warning,
+    ) {
+        let location = self.location();
+        self.diagnostics.push(Diagnostic { location, warning });
     }
 
     /// Where expansion currently is.
@@ -177,9 +207,12 @@ impl<'o> Ctx<'o> {
     /// A `xacro:` attribute is an error, except `xacro:targetNamespace` on an
     /// element other than the root, which is dropped. Every other attribute
     /// value is evaluated, and `xmlns:xacro` is removed afterwards. A child
+    /// `xacro:property` defines a property and is removed; any other child
     /// element whose name has the `xacro:` prefix names a macro, of which
     /// none is defined; any other child element is evaluated recursively,
-    /// and text children are evaluated.
+    /// and text children are evaluated. The children are those `id` has
+    /// when its attributes are done, whatever their handling removes or
+    /// inserts.
     fn eval_all(
         &mut self,
         id: NodeId,
@@ -217,10 +250,13 @@ impl<'o> Ctx<'o> {
         for child in children {
             match self.doc.node_mut(child) {
                 Some(Node::Element { qname, .. }) => {
-                    if let Some(name) = qname.strip_prefix("xacro:") {
+                    if qname == "xacro:property" {
+                        self.property(id, child)?;
+                    } else if let Some(name) = qname.strip_prefix("xacro:") {
                         return Err(ExpandError::UndefinedMacro { name: name.into() });
+                    } else {
+                        self.eval_all(child)?;
                     }
-                    self.eval_all(child)?;
                 }
                 Some(Node::Text(data)) => {
                     let data = std::mem::take(data);

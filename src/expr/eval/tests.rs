@@ -6,7 +6,9 @@ use crate::expr::{ExprError, MAX_EXPR_DEPTH, MAX_STRING_BYTES, lex::lex, parse::
 
 /// The value of `source`.
 fn value(source: &str) -> Result<crate::expr::Value, ExprError> {
-    eval(&parse(&lex(source)?, source.len())?)
+    eval(&parse(&lex(source)?, source.len())?, 0, &mut |_, _| {
+        Ok(None)
+    })
 }
 
 /// The text of the value of `source`.
@@ -313,6 +315,26 @@ fn other_operand_kinds_are_type_mismatches() {
     ] {
         assert!(mismatch(source), "{source}");
     }
+}
+
+#[test]
+fn a_name_is_resolved_with_the_number_of_operations_enclosing_it() {
+    let source = "a + -(b * (c if d else e))";
+    let mut seen = Vec::new();
+    let result = eval(
+        &parse(&lex(source).unwrap(), source.len()).unwrap(),
+        0,
+        &mut |name, nesting| {
+            seen.push((name.to_string(), nesting));
+            Ok(Some(crate::expr::Value::Int(1)))
+        },
+    );
+    assert_eq!(result.map(|value| text(&value)), Ok(Ok("0".into())));
+    let expected = [("a", 1), ("b", 3), ("d", 4), ("c", 4)];
+    assert_eq!(
+        seen,
+        expected.map(|(name, nesting)| (name.to_string(), nesting))
+    );
 }
 
 #[test]
