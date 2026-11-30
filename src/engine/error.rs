@@ -121,12 +121,14 @@ pub enum ExpandError {
         /// The root element's qualified name.
         name: String,
     },
-    /// An element uses the xacro namespace through a prefix other than
-    /// `xacro`, or as the default namespace.
-    #[error("{name} uses the xacro namespace under another prefix")]
+    /// A prefix other than `xacro`, or the default namespace, is bound to
+    /// the namespace `xacro` is bound to, so elements and attributes in the
+    /// xacro namespace would reach the output.
+    #[error("{name} binds the xacro namespace to another prefix")]
     #[non_exhaustive]
     MisboundXacroNamespace {
-        /// The element's qualified name as written.
+        /// The qualified name, as written, of the first element in whose
+        /// scope both bindings are.
         name: String,
     },
     /// A xacro element lacks an attribute it requires.
@@ -168,12 +170,14 @@ pub enum ExpandError {
         /// The namespace that would rebind it.
         new: String,
     },
-    /// The name computed for `xacro:element` is not a valid XML element
-    /// name.
-    #[error("{name} is not a valid XML element name")]
+    /// The name computed for `xacro:element` or `xacro:attribute` is not a
+    /// string forming a valid XML name whose prefix is bound, or names a
+    /// namespace declaration.
+    #[error("{name} is not a valid XML name")]
     #[non_exhaustive]
     InvalidXmlName {
-        /// The rejected name.
+        /// The rejected name, or for a value that is not a string, its text
+        /// or else its type name.
         name: String,
     },
     /// An attribute is added to an element that already has it.
@@ -185,8 +189,10 @@ pub enum ExpandError {
         /// The attribute's qualified name.
         attribute: String,
     },
-    /// `xacro:attribute` occurs where its parent is not an output element,
-    /// such as directly inside `xacro:if` or a macro body.
+    /// An attribute would be lost because its element is replaced by its
+    /// content: `xacro:attribute` directly inside a xacro element (such as
+    /// `xacro:if`, a macro body or a macro call) or an included file's root,
+    /// or an attribute on the element of a `**` block a call passes.
     #[error("attribute {name} has no element to attach to")]
     #[non_exhaustive]
     AttributeOnWrapper {

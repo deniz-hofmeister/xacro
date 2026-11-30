@@ -77,19 +77,8 @@ fn target_namespace_below_the_root_is_dropped() {
 }
 
 #[test]
-fn target_namespace_on_the_root_is_not_supported_yet() {
-    assert_eq!(
-        error(r#"<a xmlns:xacro="urn:x" xacro:targetNamespace="urn:t"/>"#),
-        ExpandError::UnknownAttribute {
-            element: "a".into(),
-            attribute: "xacro:targetNamespace".into(),
-        }
-    );
-}
-
-#[test]
 fn every_other_xacro_element_is_an_undefined_macro_named_without_prefix() {
-    for tag in ["element", "attribute", "foo"] {
+    for tag in ["foo", "elements", "Attribute"] {
         assert_eq!(
             error(&format!(
                 r#"<a xmlns:xacro="urn:x"><b><xacro:{tag}/></b></a>"#
@@ -222,6 +211,7 @@ fn argument_use_is_tracked_per_expansion() {
 mod args;
 mod comments;
 mod conditional;
+mod element;
 mod include;
 mod macros;
 mod properties;

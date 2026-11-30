@@ -41,9 +41,12 @@ pub(crate) enum Declared {
 /// prefix, several root elements and text outside the root element),
 /// [`ExpandError::DoctypeNotSupported`] for a document type declaration,
 /// [`ExpandError::UnsupportedEncoding`] for a non-UTF-8 declaration under
-/// [`Declared::Utf8Only`], and [`ExpandError::XmlTooDeep`] /
+/// [`Declared::Utf8Only`], [`ExpandError::XmlTooDeep`] /
 /// [`ExpandError::XmlNamespaceLimit`] beyond [`MAX_XML_DEPTH`] /
-/// [`MAX_XML_NAMESPACES`].
+/// [`MAX_XML_NAMESPACES`], and [`ExpandError::MisboundXacroNamespace`] at
+/// the first element where a prefix other than `xacro`, or the default
+/// namespace, is bound to the namespace `xacro` is bound to: an element or
+/// attribute using it would be written to the output as an ordinary one.
 pub(crate) fn parse(
     bytes: &[u8],
     declared: Declared,
@@ -138,6 +141,11 @@ struct Builder {
 impl Builder {
     /// Opens an element named `qname` whose in-scope namespace bindings are
     /// `bindings`, as a child of the innermost open element or as the root.
+    ///
+    /// # Errors
+    ///
+    /// [`ExpandError::XmlTooDeep`], [`ExpandError::XmlNamespaceLimit`] and
+    /// [`ExpandError::MisboundXacroNamespace`] as [`parse`] describes them.
     fn start(
         &mut self,
         qname: String,
@@ -157,6 +165,14 @@ impl Builder {
             return Err(ExpandError::XmlNamespaceLimit {
                 limit: MAX_XML_NAMESPACES,
             });
+        }
+        if let Some(xacro) = bindings.get("xacro").filter(|uri| !uri.is_empty()) {
+            if bindings
+                .iter()
+                .any(|(prefix, uri)| prefix != "xacro" && uri == xacro)
+            {
+                return Err(ExpandError::MisboundXacroNamespace { name: qname });
+            }
         }
         let parent = self.open.last().map(|(_, parent)| parent);
         let declarations = bindings

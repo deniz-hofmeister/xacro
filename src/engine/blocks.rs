@@ -49,6 +49,9 @@ impl Ctx<'_> {
     ///   instruction or non-whitespace text children;
     /// - [`ExpandError::AmbiguousBlock`] when both `*name` and `**name` are
     ///   defined, and [`ExpandError::UndefinedBlock`] when neither is;
+    /// - [`ExpandError::AttributeOnWrapper`] for an attribute other than a
+    ///   namespace declaration on the element of a block list from a call,
+    ///   which only the children leave;
     /// - [`ExpandError::NamespaceConflict`] for a lifted namespace
     ///   declaration whose prefix is bound differently where `parent` is;
     /// - the errors of copying the block and of expanding a property
@@ -81,7 +84,18 @@ impl Ctx<'_> {
                 self.append(parent, copy);
                 Ok(())
             }
-            Block::List(_) => self.splice(parent, copy, false),
+            Block::List(_) => {
+                let lost = match self.doc.node(copy) {
+                    Some(Node::Element { attrs, .. }) => attrs
+                        .iter()
+                        .find(|(name, _)| name != "xmlns" && !name.starts_with("xmlns:")),
+                    _ => None,
+                };
+                if let Some((name, _)) = lost {
+                    return Err(ExpandError::AttributeOnWrapper { name: name.clone() });
+                }
+                self.splice(parent, copy, false)
+            }
             Block::Property(_) => self.expand_block(parent, copy),
         }
     }

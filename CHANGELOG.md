@@ -9,10 +9,9 @@ Releases up to and including 0.1.3 predate this file.
 ## [Unreleased]
 
 The processing core is being rewritten: expansion is a single in-order pass
-over the crate's own XML document model. `xacro:element` and
-`xacro:attribute` are still reported as undefined macros, and every name
-in a `${…}` expression that no property defines, other than the `xacro`
-module and its `arg` and `abs_filename` functions, as undefined or
+over the crate's own XML document model. Every name in a `${…}`
+expression that no property defines, other than the `xacro` module and its
+`arg` and `abs_filename` functions, is reported as undefined or
 unsupported, until its feature lands.
 
 ### Breaking
@@ -113,6 +112,33 @@ unsupported, until its feature lands.
 - **Silent:** a glob is matched only against the `filename` text; the
   directory of the including file is taken literally, where upstream reads
   wildcard characters in it as a pattern too.
+- `xacro:element` and `xacro:attribute` reject what upstream xacro accepts
+  silently: a computed name that is not a string, not an XML name, or uses
+  an unbound prefix (`xacro:` excepted for elements, which are then handled
+  as that xacro tag); a computed attribute name that is a namespace
+  declaration (`xmlns`, `xmlns:p`), which would rebind names already read
+  under it; an attribute the element already has (upstream
+  overwrites it); attributes other than `name` and `value`, and content,
+  on `xacro:attribute`; and an attribute that would be lost because its
+  element is replaced by its content: `xacro:attribute` directly inside
+  `xacro:if` / `xacro:unless`, a macro body, a macro call, a property block
+  or an included file's root, and any attribute other than a namespace
+  declaration on the element of a `**` block passed to a macro.
+- **Silent:** a `xacro:attribute` value is written as `str()` writes it
+  (`${3}` → `3`, `${True}` → `true`), where upstream xacro writes a falsy
+  non-string value as an empty string and fails on a truthy one.
+- A prefix other than `xacro`, or the default namespace, bound to the
+  namespace `xacro` is bound to is an error wherever both bindings are in
+  scope, used or not; upstream writes elements and attributes under such a
+  prefix to the output as ordinary ones. So is a root
+  `xacro:targetNamespace` naming that namespace, or conflicting with the
+  root's own `xmlns`.
+- **Silent:** with a root `xacro:targetNamespace`, an `xmlns=""` on an
+  element below a root without a default namespace is not kept, so that
+  element and its unprefixed descendants are written in the target
+  namespace, where upstream xacro leaves them in no namespace. The XML
+  reader reports in-scope bindings only, so the declaration cannot be told
+  apart from no declaration.
 
 ### Added
 
@@ -156,6 +182,11 @@ unsupported, until its feature lands.
   to the call's parent. `Location::macros` names the calls in progress.
   Comments directly before a definition or call are removed, as upstream
   does.
+- `xacro:element` (`xacro:name` evaluated; the element keeps its other
+  attributes and its children) and `xacro:attribute` (`name` and `value`
+  evaluated, setting an attribute of the enclosing element), and a root
+  `xacro:targetNamespace`, which, when not empty as written, is evaluated
+  and becomes the root's default namespace.
 - `xacro:eval-comments`: after a comment containing it, comments are
   evaluated as text until the next element or text that is not blank, or
   a comment containing `xacro:eval-comments:off`; the marker comments are

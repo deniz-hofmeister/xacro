@@ -15,8 +15,9 @@
 //! that `<xacro:NAME>` and `xacro:call` expand, with parameters, defaults
 //! and blocks for `xacro:insert_block`; `xacro:include` expands other files
 //! in place, optionally into a namespace (`ns`) whose properties and macros
-//! are reached as `ns.name`. `xacro:element` and `xacro:attribute` are
-//! still undefined macros.
+//! are reached as `ns.name`; `xacro:element` and `xacro:attribute` create
+//! elements and attributes with computed names; and a root
+//! `xacro:targetNamespace` sets the default namespace.
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 #![warn(missing_debug_implementations)]

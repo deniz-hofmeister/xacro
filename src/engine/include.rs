@@ -124,9 +124,11 @@ impl Ctx<'_> {
                 Ok(None) => continue,
                 Err(error) => return Err(error),
             };
+            self.included_roots.push(root);
             if let failed @ Err(_) = self.eval_children(root) {
                 return failed;
             }
+            self.included_roots.pop();
             self.symbols.set_current(caller);
             self.files.pop();
             roots.push(root);

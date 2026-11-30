@@ -5,6 +5,7 @@ mod blocks;
 mod comments;
 mod conditional;
 mod diagnostic;
+mod element;
 mod error;
 mod include;
 mod macros;
@@ -155,6 +156,8 @@ enum Child {
     InsertBlock,
     /// `xacro:include`.
     Include,
+    /// `xacro:attribute`.
+    Attribute,
     /// `xacro:call`.
     DynamicCall,
     /// Any other `xacro:` element.
@@ -198,6 +201,9 @@ pub(crate) struct Ctx<'o> {
     /// the element under it, so the namespace declarations in scope where
     /// content is placed are looked up through them.
     expanding: Vec<NodeId>,
+    /// The root elements of the included files being expanded, outermost
+    /// first; only their content reaches the output.
+    included_roots: Vec<NodeId>,
     /// The levels of the lazy property resolutions in progress, counted as
     /// [`MAX_LAZY_DEPTH`] counts them, in [`OPERATIONS_PER_LEVEL`]-ths of a
     /// level.
@@ -243,6 +249,7 @@ impl<'o> Ctx<'o> {
             marker,
             depth: 0,
             expanding: Vec::new(),
+            included_roots: Vec::new(),
             lazy_depth: 0,
             macro_stack: Vec::new(),
             produced: 0,
@@ -321,9 +328,11 @@ impl<'o> Ctx<'o> {
     /// Evaluates the element `id`: its attributes first, then its children
     /// as [`eval_children`](Self::eval_children) does.
     ///
-    /// A `xacro:` attribute is an error, except `xacro:targetNamespace` on an
-    /// element other than the root, which is dropped. Every other attribute
-    /// value is evaluated, and `xmlns:xacro` is removed afterwards.
+    /// A `xacro:` attribute is an error, except `xacro:targetNamespace`,
+    /// which is dropped. Every other attribute value is evaluated; then, on
+    /// the root, a `xacro:targetNamespace` that is not empty as written is
+    /// evaluated and becomes its default namespace (`xmlns`), and
+    /// `xmlns:xacro` is removed.
     fn eval_all(
         &mut self,
         id: NodeId,
@@ -336,6 +345,12 @@ impl<'o> Ctx<'o> {
 
     /// Evaluates the attributes of the element `id`, as
     /// [`eval_all`](Self::eval_all) describes.
+    ///
+    /// # Errors
+    ///
+    /// [`ExpandError::UnknownAttribute`] for a `xacro:` attribute, before
+    /// anything is evaluated; the errors of evaluating the values; and those
+    /// of [`target_namespace`].
     fn eval_attributes(
         &mut self,
         id: NodeId,
@@ -346,18 +361,27 @@ impl<'o> Ctx<'o> {
         };
         let element = qname.clone();
         let mut attrs = std::mem::take(attrs);
-        if let Some((attribute, _)) = attrs.iter().find(|(name, _)| {
-            name.starts_with("xacro:") && (is_root || name != "xacro:targetNamespace")
-        }) {
+        if let Some((attribute, _)) = attrs
+            .iter()
+            .find(|(name, _)| name.starts_with("xacro:") && name != "xacro:targetNamespace")
+        {
             return Err(ExpandError::UnknownAttribute {
                 element,
                 attribute: attribute.clone(),
             });
         }
-        attrs.retain(|(name, _)| !name.starts_with("xacro:"));
+        let target = attrs
+            .iter()
+            .position(|(name, _)| name == "xacro:targetNamespace")
+            .map(|position| attrs.remove(position).1);
         for (_, value) in &mut attrs {
             *value = text::eval_string(self, value)?;
             self.produced(value.len())?;
+        }
+        if let Some(target) = target.filter(|target| is_root && !target.is_empty()) {
+            let target = text::eval_string(self, &target)?;
+            self.produced(target.len())?;
+            target_namespace(&element, &mut attrs, target)?;
         }
         attrs.retain(|(name, _)| name != "xmlns:xacro");
         if let Some(Node::Element { attrs: slot, .. }) = self.doc.node_mut(id) {
@@ -376,7 +400,8 @@ impl<'o> Ctx<'o> {
     /// and `xacro:unless` are replaced by their expanded children or
     /// dropped, as their condition decides; `xacro:insert_block` is
     /// replaced by the block it names; `xacro:include` by the expanded
-    /// content of the files it names;
+    /// content of the files it names; `xacro:element` is renamed and handled
+    /// under its new name; `xacro:attribute` sets an attribute of `id`;
     /// `xacro:call` and any other element whose name has the `xacro:`
     /// prefix call a macro and are replaced by its expanded body; any other
     /// element is evaluated recursively, and text is evaluated. A comment
@@ -447,6 +472,9 @@ impl<'o> Ctx<'o> {
         has_next: bool,
         eval_comments: &mut bool,
     ) -> Result<(), ExpandError> {
+        if let failed @ Err(_) = self.rename_element(child) {
+            return failed;
+        }
         let kind = self.classify(child);
         if !matches!(kind, Child::Text | Child::Comment | Child::Other) {
             *eval_comments = false;
@@ -460,6 +488,7 @@ impl<'o> Ctx<'o> {
             Child::Arg => self.declare_arg(parent, child, has_next),
             Child::InsertBlock => self.insert_block(parent, child),
             Child::Include => self.include(parent, child, has_next),
+            Child::Attribute => self.attribute(parent, child),
             Child::DynamicCall => self.call(parent, child, has_next, true),
             Child::Call => self.call(parent, child, has_next, false),
             Child::Plain => self.plain(parent, child),
@@ -501,6 +530,7 @@ impl<'o> Ctx<'o> {
                 Some("arg") => Child::Arg,
                 Some("insert_block") => Child::InsertBlock,
                 Some("include") => Child::Include,
+                Some("attribute") => Child::Attribute,
                 Some("call") => Child::DynamicCall,
                 Some(_) => Child::Call,
                 None => Child::Plain,
@@ -605,10 +635,7 @@ impl<'o> Ctx<'o> {
         };
         for (name, value) in declarations {
             let declared_on_to = self.declaration(to, &name).is_some();
-            let in_scope = std::iter::once(to)
-                .chain(self.expanding.iter().rev().copied())
-                .find_map(|element| self.declaration(element, &name));
-            match in_scope {
+            match self.in_scope(to, &name) {
                 Some(existing) if existing != value => {
                     return Err(ExpandError::NamespaceConflict {
                         prefix: name.trim_start_matches("xmlns:").into(),
@@ -625,6 +652,19 @@ impl<'o> Ctx<'o> {
             }
         }
         Ok(())
+    }
+
+    /// The value of the attribute `name`, a namespace declaration, in scope
+    /// where content placed in the element `at` ends up: on `at`, or else on
+    /// the nearest element being expanded that has it.
+    fn in_scope(
+        &self,
+        at: NodeId,
+        name: &str,
+    ) -> Option<&str> {
+        std::iter::once(at)
+            .chain(self.expanding.iter().rev().copied())
+            .find_map(|element| self.declaration(element, name))
     }
 
     /// The value of the attribute `name` of the element `id`, if it has
@@ -661,6 +701,45 @@ impl<'o> Ctx<'o> {
         }
         self.produced(bytes)?;
         Ok(copy)
+    }
+}
+
+/// Makes `target`, the root's evaluated `xacro:targetNamespace`, the default
+/// namespace of the root `element` with the evaluated attributes `attrs`.
+///
+/// # Errors
+///
+/// [`ExpandError::MisboundXacroNamespace`] when `target` is the namespace
+/// `xacro` is bound to, which would put every unprefixed element in it, and
+/// [`ExpandError::NamespaceConflict`] when the root declares a different
+/// default namespace.
+fn target_namespace(
+    element: &str,
+    attrs: &mut Vec<(String, String)>,
+    target: String,
+) -> Result<(), ExpandError> {
+    let declared = |wanted: &str| {
+        attrs
+            .iter()
+            .find(|(name, _)| name == wanted)
+            .map(|(_, value)| value.as_str())
+    };
+    if declared("xmlns:xacro") == Some(target.as_str()) {
+        return Err(ExpandError::MisboundXacroNamespace {
+            name: element.into(),
+        });
+    }
+    match declared("xmlns") {
+        Some(existing) if existing != target => Err(ExpandError::NamespaceConflict {
+            prefix: String::new(),
+            existing: existing.into(),
+            new: target,
+        }),
+        Some(_) => Ok(()),
+        None => {
+            attrs.push(("xmlns".into(), target));
+            Ok(())
+        }
     }
 }
 
