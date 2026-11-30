@@ -8,7 +8,7 @@ fn xacro_is_the_xacro_module_with_its_arg_function() {
     assert_eq!(lookup("xacro"), Ok(Value::Module(Module::Xacro)));
     assert_eq!(
         Module::Xacro.member("arg"),
-        Ok(Value::Builtin(Builtin::XacroArg))
+        Ok(Value::Builtin(Builtin::Arg))
     );
 }
 

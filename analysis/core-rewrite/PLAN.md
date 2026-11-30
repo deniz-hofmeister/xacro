@@ -65,6 +65,8 @@ Where a landed milestone deviates from the text below, the code and this list wi
 - **11** Accepted gap (reader): xml-rs reports only the bindings in scope, so `xmlns=""` on an element whose parent has no default namespace is indistinguishable from no declaration and is not kept. With a root `xacro:targetNamespace` (or when such an element is included below a default namespace) the element then joins that namespace, where upstream keeps it in none. Corpus: 0 files with `xmlns=""`, 0 with `targetNamespace`.
 - **11** Accepted gap: a static element in a macro body whose prefix is bound only on an ancestor of the definition (not on the macro element or an included root, which are lifted) is written with that prefix unbound at the call site, as upstream writes it. Computed names (`xacro:element`) with such a prefix are `InvalidXmlName`.
 - **11** P4 fires only when `xacro` itself is bound: the xacro URI under another prefix alone is ordinary content, as upstream treats it.
+- **12** The message functions reach the engine through `Env::report`; `ExprError::UserError` and `ExprError::Fatal` keep their names. `message`, `warning` and `error` need at least one argument, `print_location` none, `fatal` any number; a wrong count is `TypeMismatch`. An argument without text (`None`, a module, a namespace) is `NotStringifiable` where upstream prints `None`.
+- **12** A diagnostic raised while a call's arguments, block children or defaults are evaluated does not name the called macro: the frame is pushed after the arguments are bound (07), for errors and diagnostics alike. Upstream pushes it first.
 
 ## Citation keys
 

@@ -8,7 +8,9 @@
 //! substituted, and `${…}` expressions over numbers, strings, bools and
 //! `None` are evaluated with Python's semantics (bools are written `true` /
 //! `false`, floats as Python's `repr`), `xacro.arg(name)` and
-//! `xacro.abs_filename(spec)` included.
+//! `xacro.abs_filename(spec)` included; `xacro.message`, `xacro.warning`
+//! and `xacro.print_location` are returned as diagnostics, and
+//! `xacro.error` and `xacro.fatal` stop expansion.
 //! `xacro:arg` declares argument defaults; `xacro:property` defines
 //! properties, evaluated lazily, that expressions read; `xacro:if` /
 //! `xacro:unless` keep or drop their content; `xacro:macro` defines macros

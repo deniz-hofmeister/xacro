@@ -26,7 +26,9 @@ pub struct Location {
     /// Files being expanded, outermost first; `None` is the source text of
     /// [`process_str`](crate::process_str).
     pub files: Vec<Option<PathBuf>>,
-    /// Macro calls in progress, outermost first.
+    /// Macro calls in progress, outermost first. A call is in progress once
+    /// its arguments, blocks and defaults are bound: those are expanded in
+    /// the caller, outside it.
     pub macros: Vec<MacroFrame>,
 }
 
@@ -551,14 +553,14 @@ pub enum ExpandError {
     #[error("xacro.fatal: {message}")]
     #[non_exhaustive]
     Fatal {
-        /// The message the document gave.
+        /// The arguments' text, joined by single spaces.
         message: String,
     },
     /// The document called `xacro.error`.
     #[error("xacro.error: {message}")]
     #[non_exhaustive]
     UserError {
-        /// The message the document gave.
+        /// The arguments' text, joined by single spaces.
         message: String,
     },
     /// `$(arg name)` or `xacro.arg(name)` names an argument that neither the

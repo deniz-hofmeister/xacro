@@ -75,9 +75,19 @@ pub(crate) enum ExprError {
         /// The value's text, or its type name when it has no text.
         value: String,
     },
+    /// The document called `xacro.error`.
+    UserError {
+        /// The text of its arguments.
+        message: String,
+    },
+    /// The document called `xacro.fatal`.
+    Fatal {
+        /// The text of its arguments.
+        message: String,
+    },
     /// Resolving a name failed, as when the text of a lazily evaluated
-    /// property does not evaluate, or accounting for a produced string
-    /// failed; the error is passed on unchanged.
+    /// property does not evaluate, or accounting for a produced string or
+    /// reporting a diagnostic failed; the error is passed on unchanged.
     Resolve(Box<ExpandError>),
 }
 
@@ -114,6 +124,8 @@ impl From<(ExprError, &str)> for ExpandError {
                 condition: expr,
                 value,
             },
+            ExprError::UserError { message } => Self::UserError { message },
+            ExprError::Fatal { message } => Self::Fatal { message },
             ExprError::Resolve(error) => *error,
         }
     }

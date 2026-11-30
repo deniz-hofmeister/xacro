@@ -82,7 +82,9 @@ pub enum Warning {
         text: String,
     },
     /// The document asked for the location of expansion, which the
-    /// diagnostic's [`location`](Diagnostic::location) holds.
+    /// diagnostic's [`location`](Diagnostic::location) holds: it called
+    /// `xacro.print_location`, or `xacro.warning`, whose
+    /// [`UserWarning`](Self::UserWarning) this diagnostic follows.
     PrintLocation,
     /// The document called a deprecated function.
     #[non_exhaustive]
@@ -102,7 +104,7 @@ impl fmt::Display for Warning {
             Self::RedefinedGlobal { name } => write!(f, "redefining global symbol {name}"),
             Self::Message { text } => write!(f, "xacro.message: {text}"),
             Self::UserWarning { text } => write!(f, "xacro.warning: {text}"),
-            Self::PrintLocation => f.write_str("location requested by xacro.print_location"),
+            Self::PrintLocation => f.write_str("location of expansion requested"),
             Self::DeprecatedCall { name } => write!(f, "{name} is deprecated"),
         }
     }

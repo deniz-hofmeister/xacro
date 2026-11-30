@@ -3,7 +3,7 @@
 
 use super::eval;
 use crate::{
-    ExpandError,
+    ExpandError, Warning,
     expr::{Env, ExprError, MAX_EXPR_DEPTH, MAX_STRING_BYTES, Value, lex::lex, parse::parse, text},
     scope::TableId,
 };
@@ -20,6 +20,8 @@ struct Recorder {
     produced: Vec<usize>,
     /// The arguments read.
     args: Vec<String>,
+    /// The warnings reported.
+    reported: Vec<Warning>,
 }
 
 impl Env for Recorder {
@@ -56,6 +58,14 @@ impl Env for Recorder {
         bytes: usize,
     ) -> Result<(), ExpandError> {
         self.produced.push(bytes);
+        Ok(())
+    }
+
+    fn report(
+        &mut self,
+        warning: Warning,
+    ) -> Result<(), ExpandError> {
+        self.reported.push(warning);
         Ok(())
     }
 
@@ -535,9 +545,129 @@ fn a_call_evaluates_the_function_then_its_arguments_in_order() {
     assert_eq!(env.args, ["a", "b"]);
 }
 
+/// The value of `source` and the warnings it reported.
+fn reported(source: &str) -> (Result<Value, ExprError>, Vec<Warning>) {
+    let mut env = Recorder::default();
+    let result = eval(
+        &parse(&lex(source).unwrap(), source.len()).unwrap(),
+        0,
+        &mut env,
+    );
+    (result, env.reported)
+}
+
+#[test]
+fn xacro_message_reports_the_joined_text_of_its_arguments() {
+    assert_eq!(
+        reported("xacro.message('a', 2, 3.0, True, 'b c')"),
+        (
+            Ok(Value::Str("".into())),
+            vec![Warning::Message {
+                text: "a 2 3.0 true b c".into()
+            }]
+        )
+    );
+}
+
+#[test]
+fn xacro_warning_reports_its_text_then_the_location() {
+    assert_eq!(
+        reported("xacro.warning('w', 1)"),
+        (
+            Ok(Value::Str("".into())),
+            vec![
+                Warning::UserWarning { text: "w 1".into() },
+                Warning::PrintLocation
+            ]
+        )
+    );
+}
+
+#[test]
+fn xacro_print_location_reports_the_location() {
+    assert_eq!(
+        reported("xacro.print_location()"),
+        (Ok(Value::Str("".into())), vec![Warning::PrintLocation])
+    );
+}
+
+#[test]
+fn xacro_error_and_fatal_stop_with_their_text() {
+    assert_eq!(
+        reported("xacro.error('bad', 1)"),
+        (
+            Err(ExprError::UserError {
+                message: "bad 1".into()
+            }),
+            Vec::new()
+        )
+    );
+    assert_eq!(
+        reported("xacro.fatal('worse', 2.5)"),
+        (
+            Err(ExprError::Fatal {
+                message: "worse 2.5".into()
+            }),
+            Vec::new()
+        )
+    );
+    assert_eq!(
+        value("xacro.fatal()"),
+        Err(ExprError::Fatal {
+            message: String::new()
+        })
+    );
+}
+
+#[test]
+fn message_functions_check_their_argument_count() {
+    for (source, detail) in [
+        (
+            "xacro.message()",
+            "xacro.message with 0 arguments, expected at least 1",
+        ),
+        (
+            "xacro.warning()",
+            "xacro.warning with 0 arguments, expected at least 1",
+        ),
+        (
+            "xacro.error()",
+            "xacro.error with 0 arguments, expected at least 1",
+        ),
+        (
+            "xacro.print_location('x')",
+            "xacro.print_location with 1 arguments, expected 0",
+        ),
+    ] {
+        assert_eq!(
+            reported(source),
+            (
+                Err(ExprError::TypeMismatch {
+                    detail: detail.into()
+                }),
+                Vec::new()
+            ),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn a_message_argument_without_text_is_an_error() {
+    assert_eq!(
+        reported("xacro.message('a', None)"),
+        (
+            Err(ExprError::NotStringifiable {
+                type_name: "NoneType"
+            }),
+            Vec::new()
+        )
+    );
+}
+
 #[test]
 fn every_other_member_of_xacro_is_unsupported() {
-    for member in ["load_yaml", "tokenize", "message", "fatal", "nonexistent"] {
+    for member in ["load_yaml", "tokenize", "dotify", "nonexistent"] {
         assert_eq!(
             value(&format!("xacro.{member}('x')")),
             Err(ExprError::Unsupported {
@@ -632,6 +762,13 @@ fn a_failed_report_stops_the_evaluation() {
         fn produced(
             &mut self,
             _: usize,
+        ) -> Result<(), ExpandError> {
+            Err(ExpandError::SizeLimit { limit: 1 })
+        }
+
+        fn report(
+            &mut self,
+            _: Warning,
         ) -> Result<(), ExpandError> {
             Err(ExpandError::SizeLimit { limit: 1 })
         }

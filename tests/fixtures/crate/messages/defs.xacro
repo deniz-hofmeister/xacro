@@ -1,0 +1,1 @@
+<a xmlns:xacro="http://www.ros.org/wiki/xacro"><xacro:macro name="inner"><i>${xacro.warning('deep', 1)}</i></xacro:macro><xacro:macro name="outer"><xacro:inner/></xacro:macro></a>

@@ -16,8 +16,8 @@
 //!
 //! Dropped by maintainer ruling R9: the `error` iteration of `test_message_functions`
 //! (`test_xacro.py:1335-1338`) expects `xacro.error` to print and continue; this crate aborts
-//! with an error instead, which a crate test of the message functions added in milestone 12
-//! (`engine::tests::messages`) will assert.
+//! with an error instead, which the crate test `engine::tests::messages::xacro_error_aborts`
+//! asserts.
 use crate::common::{assert_matches, expand, xacro_err};
 use std::path::PathBuf;
 use xacro::{ExpandError, Warning};

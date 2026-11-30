@@ -13,7 +13,7 @@ pub(crate) use error::ExprError;
 pub(crate) use format::text;
 pub(crate) use value::{Finite, Value};
 
-use crate::{ExpandError, scope::TableId};
+use crate::{ExpandError, Warning, scope::TableId};
 
 /// Deepest nesting of an expression: of parentheses, unary operators, `not`,
 /// `**` exponents and `else` branches, and of operations, counted from the
@@ -78,6 +78,18 @@ pub(crate) trait Env {
     fn produced(
         &mut self,
         bytes: usize,
+    ) -> Result<(), ExpandError>;
+
+    /// Records `warning`, which the document raised, at the current
+    /// location.
+    ///
+    /// # Errors
+    ///
+    /// Any error recording it meets, such as a budget being exhausted; the
+    /// evaluation stops and passes it on unchanged.
+    fn report(
+        &mut self,
+        warning: Warning,
     ) -> Result<(), ExpandError>;
 
     /// The value of the argument `name`, for `xacro.arg(name)`; reading it

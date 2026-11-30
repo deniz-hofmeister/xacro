@@ -778,6 +778,18 @@ impl Env for Ctx<'_> {
         Ok(resolved)
     }
 
+    /// Records `warning` as [`warn`](Ctx::warn) does.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`warn`](Ctx::warn).
+    fn report(
+        &mut self,
+        warning: Warning,
+    ) -> Result<(), ExpandError> {
+        self.warn(warning)
+    }
+
     /// The value of the argument `name`, which marks it used.
     ///
     /// # Errors

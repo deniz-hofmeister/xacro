@@ -11,8 +11,9 @@ Releases up to and including 0.1.3 predate this file.
 The processing core is being rewritten: expansion is a single in-order pass
 over the crate's own XML document model. Every name in a `${…}`
 expression that no property defines, other than the `xacro` module and its
-`arg` and `abs_filename` functions, is reported as undefined or
-unsupported, until its feature lands.
+functions `arg`, `abs_filename`, `message`, `warning`, `error`, `fatal`
+and `print_location`, is reported as undefined or unsupported, until its
+feature lands.
 
 ### Breaking
 
@@ -139,6 +140,9 @@ unsupported, until its feature lands.
   namespace, where upstream xacro leaves them in no namespace. The XML
   reader reports in-scope bindings only, so the declaration cannot be told
   apart from no declaration.
+- `xacro.error(…)` stops expansion with `ExpandError::UserError`, where
+  upstream xacro prints the message and goes on, writing a document that
+  lacks whatever the call guarded.
 
 ### Added
 
@@ -187,6 +191,13 @@ unsupported, until its feature lands.
   evaluated, setting an attribute of the enclosing element), and a root
   `xacro:targetNamespace`, which, when not empty as written, is evaluated
   and becomes the root's default namespace.
+- `xacro.message(…)`, `xacro.warning(…)` and `xacro.print_location()` are
+  returned as diagnostics instead of being printed: `Warning::Message`,
+  `Warning::UserWarning` followed by `Warning::PrintLocation`, and
+  `Warning::PrintLocation`, each carrying the files and macro calls in
+  progress; their text is the arguments' text joined by single spaces, and
+  each returns an empty string. `xacro.fatal(…)` stops expansion with
+  `ExpandError::Fatal`. Arguments are positional only.
 - `xacro:eval-comments`: after a comment containing it, comments are
   evaluated as text until the next element or text that is not blank, or
   a comment containing `xacro:eval-comments:off`; the marker comments are
@@ -225,7 +236,8 @@ unsupported, until its feature lands.
   under `XacroOptions::without_environment` (`EnvironmentNotProvided`).
 - Function calls with positional arguments in `${…}`, and the `xacro`
   module with `xacro.arg(name)`, the argument's text as a string. Every
-  other `xacro.*` member, keyword and starred arguments are unsupported;
+  `xacro.*` member not listed in this section, keyword and starred
+  arguments are unsupported;
   calling anything but a function is a type error, and so is the truth
   value of a module or function.
 - Malformed XML, document type declarations, non-UTF-8 encoding declarations
