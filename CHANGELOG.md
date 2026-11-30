@@ -26,6 +26,9 @@ Releases up to and including 0.1.3 predate this file.
 ### Changed
 
 - `XacroError::Macro` is renamed to `XacroError::UndefinedMacro`.
+- `xmltree` is bumped from 0.11 to 0.12. `XacroError::Xml` and
+  `XacroError::XmlWrite` carry its error types, so this is a breaking change
+  for code that names them.
 
 ### Removed
 
