@@ -1,6 +1,11 @@
 //! The `$` lexer and the evaluation of text containing `${…}` and `$(…)`.
 
-use crate::{ExpandError, engine::Ctx, subst};
+use crate::{
+    ExpandError,
+    engine::Ctx,
+    expr::{self, MAX_STRING_BYTES, Value},
+    subst,
+};
 
 /// One piece of text as the lexer splits it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,38 +71,74 @@ pub(crate) fn lex(text: &str) -> Result<Vec<Token<'_>>, ExpandError> {
     Ok(tokens)
 }
 
-/// Evaluates `text`: literal text and escapes are kept, each `$(…)` is
-/// substituted after its own text has been evaluated, and the pieces are
-/// joined.
+/// Evaluates `text`: literal text and escapes are kept, each `${…}` is
+/// evaluated after its own source has been evaluated as text (so a `$(…)`
+/// inside splices into the source), and each `$(…)` is substituted after
+/// its own text has been evaluated.
+///
+/// Text that is a single token evaluates to that token's value, typed;
+/// several tokens are joined as text.
 ///
 /// # Errors
 ///
-/// Lexing errors (see [`lex`]), substitution errors, and
-/// [`ExpandError::UnsupportedConstruct`] for any `${…}` expression, which
-/// this crate does not evaluate yet.
+/// Lexing errors (see [`lex`]), substitution and expression errors, those
+/// of [`eval_string`] for the source of each `${…}` and `$(…)`, and, when
+/// tokens are joined, [`ExpandError::NotStringifiable`] for a value without
+/// text, naming `text` as the expression, and [`ExpandError::SizeLimit`]
+/// for text beyond [`MAX_STRING_BYTES`].
 pub(crate) fn eval_text(
     ctx: &mut Ctx<'_>,
     text: &str,
-) -> Result<String, ExpandError> {
+) -> Result<Value, ExpandError> {
+    let tokens = lex(text)?;
+    if let [token] = tokens.as_slice() {
+        return eval_token(ctx, *token);
+    }
     let mut out = String::new();
-    for token in lex(text)? {
-        match token {
-            Token::Text(piece) | Token::Escaped(piece) => out.push_str(piece),
-            Token::Expr(expr) => {
-                return Err(ExpandError::UnsupportedConstruct {
-                    expr: expr.into(),
-                    construct: "expression evaluation".into(),
-                });
-            }
-            Token::Extension(body) => {
-                let body = eval_text(ctx, body)?;
-                let value =
-                    subst::substitute(&body, &mut ctx.args, ctx.options, ctx.base_dir.as_deref())?;
-                out.push_str(&value);
-            }
+    for token in tokens {
+        let value = eval_token(ctx, token)?;
+        out.push_str(&expr::text(&value).map_err(|error| (error, text))?);
+        if out.len() > MAX_STRING_BYTES {
+            return Err(ExpandError::SizeLimit {
+                limit: MAX_STRING_BYTES,
+            });
         }
     }
-    Ok(out)
+    Ok(Value::Str(out.into()))
+}
+
+/// Evaluates `text` as [`eval_text`] does and returns the text of the value.
+///
+/// # Errors
+///
+/// Those of [`eval_text`], and [`ExpandError::NotStringifiable`] naming
+/// `text` for a value without text.
+pub(crate) fn eval_string(
+    ctx: &mut Ctx<'_>,
+    text: &str,
+) -> Result<String, ExpandError> {
+    let value = eval_text(ctx, text)?;
+    Ok(expr::text(&value).map_err(|error| (error, text))?)
+}
+
+/// The value of one token.
+fn eval_token(
+    ctx: &mut Ctx<'_>,
+    token: Token<'_>,
+) -> Result<Value, ExpandError> {
+    match token {
+        Token::Text(piece) | Token::Escaped(piece) => Ok(Value::Str(piece.into())),
+        Token::Expr(source) => {
+            let source = eval_string(ctx, source)?;
+            expr::evaluate(&source)
+        }
+        Token::Extension(body) => {
+            let body = eval_string(ctx, body)?;
+            let value =
+                subst::substitute(&body, &mut ctx.args, ctx.options, ctx.base_dir.as_deref())?;
+            Ok(Value::Str(value.into()))
+        }
+    }
 }
 
 #[cfg(test)]

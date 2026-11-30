@@ -465,13 +465,13 @@ pub enum ExpandError {
         /// The expression.
         expr: String,
     },
-    /// A math function is called outside its domain.
+    /// A math function or operator is applied outside its domain.
     #[error("math domain error in {function} in {expr}")]
     #[non_exhaustive]
     DomainError {
         /// The expression.
         expr: String,
-        /// The function.
+        /// The function or operator.
         function: String,
     },
     /// A numeric result is out of range: a float that is not finite, or an
@@ -511,7 +511,7 @@ pub enum ExpandError {
     #[error("a {type_name} from {expr} cannot become text")]
     #[non_exhaustive]
     NotStringifiable {
-        /// The expression.
+        /// The text whose evaluation produced the value, `${…}` included.
         expr: String,
         /// The value's type.
         type_name: String,
@@ -717,7 +717,8 @@ pub enum ExpandError {
         /// The deepest nesting allowed.
         limit: usize,
     },
-    /// An expression nests deeper than the limit.
+    /// An expression nests deeper than the limit, each operator of a chain
+    /// such as `1+1+…+1` counting as one level.
     #[error("expression nesting exceeds {limit} levels")]
     #[non_exhaustive]
     ExpressionTooDeep {

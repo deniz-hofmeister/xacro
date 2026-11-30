@@ -24,6 +24,12 @@ Where a landed milestone deviates from the text below, the code and this list wi
 - **03** The harness keeps one function, `text_matches`, with upstream's `text_values_match` behaviour.
 - **03** `test_macro_has_new_scope`: upstream never runs the document, so it asserts nothing; the port keeps asserting upstream's unused `res`.
 - **03** The crate tests that replace dropped upstream assertions (R4, R9) land with the milestone implementing each behaviour; port headers say so in the future tense.
+- **04** The parser bounds the height of the expression tree at `MAX_EXPR_DEPTH` (64); each operator of a flat chain counts as one level, so `1+1+…` takes at most 65 operands. The evaluator needs no depth counter of its own.
+- **04** `ExprError::TooDeep` and `ExprError::SizeLimit` carry no limit; the conversion to `ExpandError` fills it in.
+- **04** `eval_text` returns a typed `Value`; `text::eval_string` stringifies it. Text joined from several tokens is also held to `MAX_STRING_BYTES`.
+- **04** `UPSTREAM_GLOBALS` holds only top-level names; the `python.*` and `xacro.*` member lists land with their first reader (09, 14). The globals table itself lands with its first entry.
+- **04** `#` comments and any non-ASCII character outside a string are `UnsupportedConstruct`; a reserved `__` name anywhere before the first syntax error wins over other unsupported tokens.
+- **04** Open: `MAX_STRING_BYTES` bounds each value, not the total alive at once (64 operands of 16 MiB are possible). A document-wide budget is to be settled with the node budget in 07.
 
 ## Citation keys
 

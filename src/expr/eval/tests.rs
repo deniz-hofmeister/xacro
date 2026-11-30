@@ -1,0 +1,351 @@
+//! Tests of the evaluator: Python's semantics, observed through the text
+//! of each result. Expected texts follow Python's documented rules.
+
+use super::eval;
+use crate::expr::{ExprError, MAX_EXPR_DEPTH, MAX_STRING_BYTES, lex::lex, parse::parse, text};
+
+/// The value of `source`.
+fn value(source: &str) -> Result<crate::expr::Value, ExprError> {
+    eval(&parse(&lex(source)?, source.len())?)
+}
+
+/// The text of the value of `source`.
+fn show(source: &str) -> String {
+    value(source)
+        .and_then(|value| text(&value))
+        .unwrap_or_else(|error| panic!("{source}: {error:?}"))
+}
+
+/// Asserts that each source shows as its expected text.
+fn assert_shows(cases: &[(&str, &str)]) {
+    for (source, expected) in cases {
+        assert_eq!(show(source), *expected, "{source}");
+    }
+}
+
+/// Asserts that each source fails with `error`.
+fn assert_fails(
+    sources: &[&str],
+    error: &ExprError,
+) {
+    for source in sources {
+        assert_eq!(value(source).as_ref(), Err(error), "{source}");
+    }
+}
+
+fn mismatch(source: &str) -> bool {
+    matches!(value(source), Err(ExprError::TypeMismatch { .. }))
+}
+
+#[test]
+fn division_is_true_division() {
+    assert_shows(&[
+        ("42/2", "21.0"),
+        ("7/2", "3.5"),
+        ("108/255", "0.4235294117647059"),
+        ("624/35*54/16", "60.17142857142857"),
+        ("-1/3", "-0.3333333333333333"),
+    ]);
+}
+
+#[test]
+fn floor_division_and_modulo_round_toward_negative_infinity() {
+    assert_shows(&[
+        ("-7 // 2", "-4"),
+        ("7 // -2", "-4"),
+        ("7 // 2", "3"),
+        ("-7 % 2", "1"),
+        ("7 % -2", "-1"),
+        ("-8 % 2", "0"),
+        ("-7.0 % 2.0", "1.0"),
+        ("7.0 % -2.0", "-1.0"),
+        ("-7.0 // 2.0", "-4.0"),
+        ("-1.0 // 1.0", "-1.0"),
+        ("0.0 // -1.0", "-0.0"),
+        ("-0.5 // 1", "-1.0"),
+        ("0.5 // 1", "0.0"),
+        ("-1 % 3.0", "2.0"),
+        ("4.0 % -2.0", "-0.0"),
+        ("-4.0 % 2.0", "0.0"),
+        ("5 % 3.5", "1.5"),
+        // The quotient of `a - fmod(a, b)` by `b` is rounded to an integer,
+        // an exact half downward; a large quotient shows the difference.
+        ("373.0 // 1e-13", "3729999999999998.0"),
+        ("6.8e10 // -6e-6", "-1.1333333333333336e+16"),
+    ]);
+}
+
+#[test]
+fn integer_division_edges_stay_exact() {
+    let min = "(-9223372036854775807 - 1)";
+    assert_shows(&[
+        (&format!("{min} % -1"), "0"),
+        (&format!("{min} // 1"), "-9223372036854775808"),
+    ]);
+    assert_eq!(value(&format!("{min} // -1")), Err(ExprError::Overflow));
+}
+
+#[test]
+fn power_follows_python() {
+    assert_shows(&[
+        ("-2**2", "-4"),
+        ("2**3**2", "512"),
+        ("2**10", "1024"),
+        ("0**0", "1"),
+        ("2**-1", "0.5"),
+        ("(-2)**-1", "-0.5"),
+        ("(-2.0)**2", "4.0"),
+        ("4**0.5", "2.0"),
+        ("1**9999999999", "1"),
+        ("(-1)**9999999999", "-1"),
+        ("0**9999999999", "0"),
+    ]);
+}
+
+#[test]
+fn float_power_uses_libm() {
+    // libm 0.2.16 `pow`: the correctly rounded √2.
+    let root = value("2.0 ** 0.5").unwrap();
+    assert_eq!(text(&root).unwrap(), "1.4142135623730951");
+    assert_eq!(show("1.1 ** 2"), "1.2100000000000002");
+}
+
+#[test]
+fn float_results_print_as_python_repr() {
+    assert_shows(&[
+        ("0.1 + 0.2", "0.30000000000000004"),
+        ("0.9 / 2 - 0.2", "0.25"),
+        ("-0.0", "-0.0"),
+        ("0.0 * -1", "-0.0"),
+        ("1e16", "1e+16"),
+        ("1e15", "1000000000000000.0"),
+        ("1e-5", "1e-05"),
+        ("1e-4", "0.0001"),
+    ]);
+}
+
+#[test]
+fn and_or_return_an_operand_and_not_returns_a_bool() {
+    assert_shows(&[
+        ("0 or 5", "5"),
+        ("1 and 'x'", "x"),
+        ("'' or 'y'", "y"),
+        ("0.0 and 1", "0.0"),
+        ("None or 0", "0"),
+        ("not 0", "true"),
+        ("not 'a'", "false"),
+        ("not None", "true"),
+    ]);
+}
+
+#[test]
+fn short_circuits_skip_the_unevaluated_operand() {
+    assert_shows(&[
+        ("0 and undefined", "0"),
+        ("1 or undefined", "1"),
+        ("1 if 1 else undefined", "1"),
+        ("undefined if 0 else 2", "2"),
+        ("0 > 1 < undefined", "false"),
+    ]);
+}
+
+#[test]
+fn comparisons_chain() {
+    assert_shows(&[
+        ("0 < 5 < 3", "false"),
+        ("0 < 5 > 3", "true"),
+        ("1 <= 1.0 >= 1", "true"),
+        ("'a' < 'b' < 'ba'", "true"),
+        ("'é' > 'z'", "true"),
+    ]);
+}
+
+#[test]
+fn equality_compares_numbers_by_value_and_other_kinds_as_unequal() {
+    assert_shows(&[
+        ("True == 1", "true"),
+        ("True == 1.0", "true"),
+        ("False == 0", "true"),
+        ("1 == 1.0", "true"),
+        ("0.0 == -0.0", "true"),
+        ("'1' == 1", "false"),
+        ("None == 0", "false"),
+        ("None == None", "true"),
+        ("'a' != 'a'", "false"),
+        ("True != False", "true"),
+    ]);
+}
+
+#[test]
+fn equality_between_large_ints_and_floats_is_exact() {
+    assert_shows(&[
+        ("2 ** 60 == 1.0", "false"),
+        ("2 ** 60 != 1.5", "true"),
+        ("2 ** 60 == 2.0 ** 60", "true"),
+        ("2 ** 60 + 1 == 2.0 ** 60", "false"),
+        ("2.0 ** 60 == 2 ** 60 + 1", "false"),
+        ("9007199254740992 == 2.0 ** 53", "true"),
+        ("9007199254740993 == 2.0 ** 53", "false"),
+        ("-9007199254740993 == -9007199254740992.0", "false"),
+        ("-9223372036854775807 - 1 == -(2.0 ** 63)", "true"),
+        ("9223372036854775807 == 2.0 ** 63", "false"),
+        ("9223372036854775807 == 1e300", "false"),
+        ("9223372036854775807 == 0.5", "false"),
+    ]);
+}
+
+#[test]
+fn membership_and_identity_with_none() {
+    assert_shows(&[
+        ("'ab' in 'cabd'", "true"),
+        ("'' in 'x'", "true"),
+        ("'x' not in 'abc'", "true"),
+        ("None is None", "true"),
+        ("1 is None", "false"),
+        ("1 is not None", "true"),
+        ("None is not None", "false"),
+    ]);
+}
+
+#[test]
+fn strings_concatenate_and_repeat() {
+    assert_shows(&[
+        ("'a' + 'b'", "ab"),
+        ("2 * '*'", "**"),
+        ("'ab' * 3", "ababab"),
+        ("'ab' * -1", ""),
+        ("'🍔' * 2", "🍔🍔"),
+    ]);
+}
+
+#[test]
+fn strings_beyond_the_size_limit_are_an_error() {
+    let error = ExprError::SizeLimit;
+    assert_fails(&["'a' * 100000000", "'ab' * 9223372036854775807"], &error);
+    let at_limit = value("'a' * 16777216").unwrap();
+    assert_eq!(text(&at_limit).unwrap().len(), MAX_STRING_BYTES);
+    assert_eq!(value("'a' * 16777217"), Err(error));
+}
+
+#[test]
+fn division_by_zero_is_an_error() {
+    assert_fails(
+        &[
+            "1/0",
+            "1//0",
+            "1%0",
+            "1.0/0.0",
+            "1 % -0.0",
+            "1.5 // 0",
+            "0 ** -1",
+            "0.0 ** -1.5",
+        ],
+        &ExprError::DivisionByZero,
+    );
+}
+
+#[test]
+fn a_negative_base_with_a_fractional_exponent_is_a_domain_error() {
+    assert_fails(
+        &["(-8) ** (1/3)", "(-2.0) ** 0.5"],
+        &ExprError::Domain { function: "**" },
+    );
+}
+
+#[test]
+fn results_beyond_i64_or_finite_floats_overflow() {
+    assert_fails(
+        &[
+            "9223372036854775807 + 1",
+            "-9223372036854775807 - 2",
+            "4294967296 * 4294967296",
+            "-(-9223372036854775807 - 1)",
+            "2 ** 63",
+            "2 ** 9999999999",
+            "1e308 * 10",
+            "1e308 + 1e308",
+            "-1e308 - 1e308",
+            "1e308 / 1e-308",
+            "1e308 // 1e-308",
+            "10.0 ** 400",
+            "9007199254740993 / 1",
+            "9007199254740993 + 0.5",
+            "9007199254740993 < 1.0",
+        ],
+        &ExprError::Overflow,
+    );
+    assert_shows(&[("9007199254740992 / 1", "9007199254740992.0")]);
+}
+
+#[test]
+fn bools_do_not_take_part_in_arithmetic_or_ordering() {
+    for source in [
+        "True + 1",
+        "1 * False",
+        "-True",
+        "+False",
+        "True ** 2",
+        "True < 2",
+        "False >= 0.5",
+        "True < False",
+        "True * 'a'",
+    ] {
+        assert!(mismatch(source), "{source}");
+    }
+}
+
+#[test]
+fn other_operand_kinds_are_type_mismatches() {
+    for source in [
+        "'a' + 1",
+        "1 + 'a'",
+        "'a' * 1.5",
+        "'a' * 'b'",
+        "'a' - 'b'",
+        "None + 1",
+        "-'a'",
+        "-None",
+        "'a' < 1",
+        "None < None",
+        "1 in 2",
+        "'a' in 1",
+        "1 not in 'a'",
+    ] {
+        assert!(mismatch(source), "{source}");
+    }
+}
+
+#[test]
+fn names_resolve_to_nothing_yet() {
+    assert_eq!(
+        value("foo"),
+        Err(ExprError::UndefinedName { name: "foo".into() })
+    );
+    assert_eq!(
+        value("max"),
+        Err(ExprError::Unsupported {
+            construct: "name max".into()
+        })
+    );
+}
+
+#[test]
+fn attribute_access_is_unsupported_after_its_value_evaluates() {
+    assert_eq!(
+        value("(1).real"),
+        Err(ExprError::Unsupported {
+            construct: "attribute .real".into()
+        })
+    );
+    assert_eq!(
+        value("foo.bar"),
+        Err(ExprError::UndefinedName { name: "foo".into() })
+    );
+}
+
+#[test]
+fn operator_chains_nest_up_to_the_limit() {
+    let sum = |terms: usize| vec!["1"; terms].join("+");
+    assert_eq!(show(&sum(MAX_EXPR_DEPTH + 1)), "65");
+    assert_eq!(value(&sum(MAX_EXPR_DEPTH + 2)), Err(ExprError::TooDeep));
+}

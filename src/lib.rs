@@ -4,9 +4,10 @@
 //! expanded XML in upstream xacro's pretty-print layout, or an
 //! [`XacroError`] saying where and why expansion stopped. The rewrite towards
 //! full ROS 2 xacro coverage is in progress: `$(arg)`, `$(find)` and
-//! `$(cwd)` are substituted, while every `xacro:` element is still an
-//! undefined macro and every `${…}` expression an
-//! [`ExpandError::UnsupportedConstruct`].
+//! `$(cwd)` are substituted, and `${…}` expressions over numbers, strings,
+//! bools and `None` are evaluated with Python's semantics (bools are written
+//! `true` / `false`, floats as Python's `repr`), while every `xacro:`
+//! element is still an undefined macro and no name is defined yet.
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 #![warn(missing_debug_implementations)]
@@ -23,6 +24,7 @@
 
 mod dom;
 mod engine;
+mod expr;
 mod options;
 mod path;
 mod subst;

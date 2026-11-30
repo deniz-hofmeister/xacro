@@ -10,8 +10,8 @@ Releases up to and including 0.1.3 predate this file.
 
 The processing core is being rewritten: expansion is a single in-order pass
 over the crate's own XML document model. Every `xacro:` element is still
-reported as an undefined macro and every `${…}` expression as unsupported
-until its feature lands.
+reported as an undefined macro, and every name in a `${…}` expression as
+undefined or unsupported, until its feature lands.
 
 ### Breaking
 
@@ -33,9 +33,26 @@ until its feature lands.
 - Output uses upstream xacro's pretty-print layout (two-space indent,
   attributes sorted by name) without the banner comment.
 - Edition 2024; the minimum supported Rust version is 1.85.
+- **Silent:** a bool becoming text is written `true` / `false`, where
+  upstream xacro writes `True` / `False`.
+- **Silent:** a float becoming text is written as Python's `repr`
+  (`21.0`, `1e-05`, `0.30000000000000004`); float `**` is computed with the
+  `libm` crate, so it can differ from Python on glibc in the last digit.
 
 ### Added
 
+- `${…}` expressions over `None`, bools, 64-bit ints, finite floats and
+  strings, with Python's semantics: true division, floor division and
+  modulo, right-associative `**`, chained comparisons, `in` on strings,
+  `is None`, operand-returning `and` / `or`, and the ternary. The source of
+  an expression is evaluated as text first, so `$(…)` splices into it.
+  Results that Python would compute differently or not at all are errors:
+  integer overflow, non-finite floats, complex powers, bools in arithmetic
+  or ordering, `None` reaching the output, calls, containers and names
+  outside the supported subset. Expressions nest at most 64 levels, where
+  each operator of a chain such as `1+1+…+1` counts as one level, so such a
+  chain takes at most 65 operands; strings hold at most 16 MiB.
+- The `libm` dependency, which makes float `**` independent of the host.
 - `$(arg name)`, `$(find package)` and `$(cwd)` substitution.
   `Warning::UnusedArgument` reports arguments the document never reads.
 - Malformed XML, document type declarations, non-UTF-8 encoding declarations

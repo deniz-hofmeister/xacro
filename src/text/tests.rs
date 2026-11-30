@@ -90,13 +90,59 @@ fn text_and_escapes_join_into_one_string() {
 }
 
 #[test]
-fn an_expression_is_not_evaluated_yet() {
+fn expressions_join_with_the_surrounding_text() {
+    assert_eq!(eval("a ${1 + 2} b${'c'}").unwrap(), "a 3 bc");
+}
+
+#[test]
+fn surrounding_whitespace_of_an_expression_is_ignored() {
+    assert_eq!(eval("${\n  1 + 1 \t\n}").unwrap(), "2");
+}
+
+#[test]
+fn a_bool_is_written_in_lowercase() {
+    assert_eq!(eval("${1 == 1} ${1 == 2}").unwrap(), "true false");
+    assert_eq!(eval("${1 == 1}").unwrap(), "true");
+}
+
+#[test]
+fn true_division_of_ints_is_written_as_a_float_repr() {
+    assert_eq!(eval("${108/255}").unwrap(), "0.4235294117647059");
+    assert_eq!(eval("${42/2}").unwrap(), "21.0");
+}
+
+#[test]
+fn none_cannot_become_text() {
+    let not_stringifiable = |expr: &str| ExpandError::NotStringifiable {
+        expr: expr.into(),
+        type_name: "NoneType".into(),
+    };
+    assert_eq!(eval("${None}"), Err(not_stringifiable("${None}")));
+    assert_eq!(eval("a ${None}"), Err(not_stringifiable("a ${None}")));
+}
+
+#[test]
+fn an_expression_error_names_the_trimmed_expression() {
     assert_eq!(
-        eval("a ${1 + 2}"),
-        Err(ExpandError::UnsupportedConstruct {
-            expr: "1 + 2".into(),
-            construct: "expression evaluation".into(),
+        eval("${ foo }"),
+        Err(ExpandError::UndefinedName {
+            expr: "foo".into(),
+            name: "foo".into(),
         })
+    );
+}
+
+#[test]
+fn the_source_of_an_expression_is_evaluated_first() {
+    assert_eq!(eval("${$(arg x) + 1}").unwrap(), "2");
+    assert_eq!(eval("${'$(arg x)' * 3}").unwrap(), "111");
+}
+
+#[test]
+fn joined_text_beyond_the_size_limit_is_an_error() {
+    assert_eq!(
+        eval("${'a' * 16777216}${'a'}"),
+        Err(ExpandError::SizeLimit { limit: 16 << 20 })
     );
 }
 
@@ -107,13 +153,7 @@ fn substitutions_join_with_the_surrounding_text() {
 
 #[test]
 fn the_text_inside_a_substitution_is_evaluated_first() {
-    assert_eq!(
-        eval("$(arg ${x})"),
-        Err(ExpandError::UnsupportedConstruct {
-            expr: "x".into(),
-            construct: "expression evaluation".into(),
-        })
-    );
+    assert_eq!(eval("$(arg ${'x'})").unwrap(), "1");
 }
 
 #[test]

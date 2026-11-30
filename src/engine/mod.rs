@@ -207,7 +207,7 @@ impl<'o> Ctx<'o> {
         }
         attrs.retain(|(name, _)| !name.starts_with("xacro:"));
         for (_, value) in &mut attrs {
-            *value = text::eval_text(self, value)?;
+            *value = text::eval_string(self, value)?;
         }
         attrs.retain(|(name, _)| name != "xmlns:xacro");
         if let Some(Node::Element { attrs: slot, .. }) = self.doc.node_mut(id) {
@@ -224,7 +224,7 @@ impl<'o> Ctx<'o> {
                 }
                 Some(Node::Text(data)) => {
                     let data = std::mem::take(data);
-                    let evaluated = text::eval_text(self, &data)?;
+                    let evaluated = text::eval_string(self, &data)?;
                     if let Some(Node::Text(slot)) = self.doc.node_mut(child) {
                         *slot = evaluated;
                     }

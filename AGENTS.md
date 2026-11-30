@@ -50,7 +50,7 @@ no. Concretely:
   robotics without those runtimes is the crate's reason to exist. A check
   that needs the upstream implementation as a reference runs outside the
   repository, is announced to the maintainer first, and leaves nothing behind.
-- No new dependencies without maintainer approval. `xml` and `thiserror`
+- No new dependencies without maintainer approval. `xml`, `thiserror` and `libm`
   are the runtime dependency list. (The `[dev-dependencies]` are expected and
   do not contradict this.)
 - The README **Non-Goals** section is load-bearing. Do not implement anything

@@ -1,0 +1,91 @@
+//! Errors of expression evaluation, before the expression text is attached.
+
+use super::{MAX_EXPR_DEPTH, MAX_STRING_BYTES};
+use crate::ExpandError;
+
+/// Why an expression could not be evaluated or written as text.
+///
+/// Each variant becomes the [`ExpandError`] of the same name once the
+/// expression text is known, at the `${…}` boundary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ExprError {
+    /// The expression does not parse.
+    Syntax {
+        /// Byte offset of the error in the expression.
+        offset: usize,
+    },
+    /// The expression uses a construct outside the supported subset.
+    Unsupported {
+        /// The construct.
+        construct: String,
+    },
+    /// A name is neither defined nor one of upstream xacro's globals.
+    UndefinedName {
+        /// The name.
+        name: String,
+    },
+    /// A name starts with `__`.
+    DunderName {
+        /// The name.
+        name: String,
+    },
+    /// An operation is applied to values of types it does not accept.
+    TypeMismatch {
+        /// The operation and the types involved.
+        detail: String,
+    },
+    /// A division or modulo by zero, or zero raised to a negative power.
+    DivisionByZero,
+    /// An operation is undefined for its real operands.
+    Domain {
+        /// The operation.
+        function: &'static str,
+    },
+    /// A float result is not finite, or an integer result leaves `i64`.
+    Overflow,
+    /// A string would grow beyond [`MAX_STRING_BYTES`].
+    SizeLimit,
+    /// The expression nests deeper than [`MAX_EXPR_DEPTH`].
+    TooDeep,
+    /// A numeric literal is not a finite 64-bit number.
+    UnrepresentableLiteral {
+        /// The literal.
+        value: String,
+    },
+    /// A value of type `type_name` has no text form.
+    NotStringifiable {
+        /// The value's type.
+        type_name: &'static str,
+    },
+}
+
+impl From<(ExprError, &str)> for ExpandError {
+    /// The error `error` met while evaluating the expression `expr`.
+    fn from((error, expr): (ExprError, &str)) -> Self {
+        let expr = expr.into();
+        match error {
+            ExprError::Syntax { offset } => Self::ExpressionSyntax { expr, offset },
+            ExprError::Unsupported { construct } => Self::UnsupportedConstruct { expr, construct },
+            ExprError::UndefinedName { name } => Self::UndefinedName { expr, name },
+            ExprError::DunderName { name } => Self::DunderName { expr, name },
+            ExprError::TypeMismatch { detail } => Self::TypeMismatch { expr, detail },
+            ExprError::DivisionByZero => Self::DivisionByZero { expr },
+            ExprError::Domain { function } => Self::DomainError {
+                expr,
+                function: function.into(),
+            },
+            ExprError::Overflow => Self::Overflow { expr },
+            ExprError::SizeLimit => Self::SizeLimit {
+                limit: MAX_STRING_BYTES,
+            },
+            ExprError::TooDeep => Self::ExpressionTooDeep {
+                limit: MAX_EXPR_DEPTH,
+            },
+            ExprError::UnrepresentableLiteral { value } => Self::UnrepresentableLiteral { value },
+            ExprError::NotStringifiable { type_name } => Self::NotStringifiable {
+                expr,
+                type_name: type_name.into(),
+            },
+        }
+    }
+}

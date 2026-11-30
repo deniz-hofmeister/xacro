@@ -1,0 +1,89 @@
+//! Tests of values and their operations.
+
+use super::{Arith, ExprError, Finite, Value, arith, exact_f64, floor_mod};
+
+fn float(value: f64) -> Value {
+    Value::Float(Finite::new(value).unwrap())
+}
+
+#[test]
+fn only_finite_floats_can_be_built() {
+    assert_eq!(Finite::new(1.5).map(Finite::get), Some(1.5));
+    assert_eq!(
+        Finite::new(-0.0).map(|x| x.get().to_bits()),
+        Some((-0.0_f64).to_bits())
+    );
+    for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert_eq!(Finite::new(value), None, "{value}");
+    }
+}
+
+#[test]
+fn ints_convert_to_floats_exactly_up_to_two_to_the_53() {
+    let limit = 1_i64 << 53;
+    assert_eq!(exact_f64(limit), Ok(9_007_199_254_740_992.0));
+    assert_eq!(exact_f64(-limit), Ok(-9_007_199_254_740_992.0));
+    assert_eq!(exact_f64(limit - 1), Ok(9_007_199_254_740_991.0));
+    assert_eq!(exact_f64(0x1_2345_6789), Ok(4_886_718_345.0));
+    assert_eq!(exact_f64(limit + 1), Err(ExprError::Overflow));
+    assert_eq!(exact_f64(i64::MIN), Err(ExprError::Overflow));
+}
+
+#[test]
+fn float_modulo_takes_the_sign_of_the_divisor() {
+    assert_eq!(floor_mod(-7.0, 2.0), 1.0);
+    assert_eq!(floor_mod(7.0, -2.0), -1.0);
+    assert_eq!(floor_mod(-4.0, 2.0).to_bits(), 0.0_f64.to_bits());
+    assert_eq!(floor_mod(4.0, -2.0).to_bits(), (-0.0_f64).to_bits());
+    assert_eq!(floor_mod(-1e-300, 1.0), 1.0);
+}
+
+#[test]
+fn truth_follows_python() {
+    for (value, truth) in [
+        (Value::None, false),
+        (Value::Bool(true), true),
+        (Value::Bool(false), false),
+        (Value::Int(0), false),
+        (Value::Int(-1), true),
+        (float(0.0), false),
+        (float(-0.0), false),
+        (float(1e-300), true),
+        (Value::Str("".into()), false),
+        (Value::Str("0".into()), true),
+    ] {
+        assert_eq!(value.is_true(), truth, "{value:?}");
+    }
+}
+
+#[test]
+fn a_type_mismatch_names_the_operation_and_the_types() {
+    assert_eq!(
+        arith(Arith::Add, &Value::Str("a".into()), &Value::Int(1)),
+        Err(ExprError::TypeMismatch {
+            detail: "+ on str and int".into()
+        })
+    );
+    assert_eq!(
+        arith(Arith::Pow, &Value::Bool(true), &Value::None),
+        Err(ExprError::TypeMismatch {
+            detail: "** on bool and NoneType".into()
+        })
+    );
+}
+
+#[test]
+fn mixed_int_and_float_arithmetic_gives_a_float() {
+    assert_eq!(
+        arith(Arith::Add, &Value::Int(1), &float(0.5)),
+        Ok(float(1.5))
+    );
+    assert_eq!(
+        arith(Arith::Mul, &float(0.5), &Value::Int(4)),
+        Ok(float(2.0))
+    );
+    assert_eq!(
+        arith(Arith::Pow, &Value::Int(2), &float(2.0)),
+        Ok(float(4.0))
+    );
+}

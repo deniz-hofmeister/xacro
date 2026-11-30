@@ -66,6 +66,22 @@ fn process_file_expands_and_locates_errors_in_the_file() {
 }
 
 #[test]
+fn expressions_evaluate_and_report_errors_with_their_text() {
+    let options = XacroOptions::without_environment();
+    let expansion = process_str(r#"<a b="${7 // 2} ${7 / 2} ${2 > 1}"/>"#, "/", &options).unwrap();
+    assert_eq!(
+        expansion.xml(),
+        "<?xml version=\"1.0\" ?>\n<a b=\"3 3.5 true\"/>\n"
+    );
+
+    let err = process_str("<a>${ 1 / 0 }</a>", "/", &options).unwrap_err();
+    assert!(matches!(
+        err.error,
+        ExpandError::DivisionByZero { ref expr, .. } if expr == "1 / 0"
+    ));
+}
+
+#[test]
 fn process_file_reports_an_unreadable_file() {
     let path = fixture("does-not-exist.xacro");
     let err = process_file(&path, &XacroOptions::without_environment()).unwrap_err();
