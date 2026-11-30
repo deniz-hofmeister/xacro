@@ -1,8 +1,9 @@
 //! Ports of upstream macro, `xacro:call` and `insert_block` tests (`test_xacro.py`, ros/xacro
 //! da4b384).
 //!
-//! Dropped by maintainer ruling R9; a crate test of the macro processor added in milestone 07
-//! (`engine::tests::macros`) will assert each strict behaviour:
+//! Dropped by maintainer ruling R9; crate tests of the macro processor (`engine::tests::macros`:
+//! `text_inside_macro_call_is_an_error`, `xacro_prefixed_macro_name_is_an_error`,
+//! `default_naming_sibling_parameter_is_an_error`) assert each strict behaviour:
 //! - `test_consider_non_elements_block` (`test_xacro.py:849-866`) expects non-whitespace text
 //!   inside a macro call to be discarded; this crate rejects it with an error.
 //! - `test_macro_name_with_colon` (`test_xacro.py:1273-1281`) expects a macro named

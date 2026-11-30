@@ -23,31 +23,31 @@ impl Marker {
         }
     }
 
-    /// Removes the comments directly before `tag`, a child of `parent` that
-    /// is about to be removed or replaced, and places the marker directly
-    /// before `tag`'s next sibling.
+    /// Removes the comments directly before a xacro tag that is about to
+    /// be removed or replaced and that would follow the current children of
+    /// `parent`, places the marker where the tag's next sibling will follow
+    /// when `has_next` says there is one, and returns whether it placed it.
     ///
-    /// Walking back from `tag` while siblings remain, each round steps over
-    /// one whitespace-only text node holding at most one line feed, then
-    /// deletes a comment and continues before it, or stops at anything else,
-    /// including no sibling left after the text node. The marker holds two
-    /// line feeds, so it is never stepped over, and the comments before it
-    /// survive later removals. It is placed only when the walk stopped, so
-    /// not when `tag` is the first child or the comments removed reach the
-    /// first child, and it is not moved when `tag` is the last child or
-    /// already followed by it.
+    /// Walking back from the last child while children remain, each round
+    /// steps over one whitespace-only text node holding at most one line
+    /// feed, then deletes a comment and continues before it, or stops at
+    /// anything else, including no child left after the text node. The
+    /// marker holds two line feeds, so it is never stepped over, and the
+    /// comments before it survive later removals. It is placed only when the
+    /// walk stopped, so not when the tag is the first child or the comments
+    /// removed reach the first child.
+    ///
+    /// The walk visits only the children it removes or steps over, and the
+    /// marker is searched for from the end of the children holding it, so
+    /// a run of sibling tags costs time linear in its length.
     pub(crate) fn remove_previous_comments(
         &mut self,
         doc: &mut Document,
         parent: NodeId,
-        tag: NodeId,
-    ) {
-        let siblings = doc.children(parent);
-        let Some(position) = siblings.iter().position(|&child| child == tag) else {
-            return;
-        };
+        has_next: bool,
+    ) -> bool {
+        let mut before = doc.children(parent);
         let mut removed = Vec::new();
-        let mut before = siblings.get(..position).unwrap_or_default();
         let mut stopped = false;
         while let [rest @ .., last] = before {
             if matches!(doc.node(*last), Some(Node::Text(text)) if is_small_blank(text)) {
@@ -55,7 +55,7 @@ impl Marker {
             }
             match before {
                 [rest @ .., last] if matches!(doc.node(*last), Some(Node::Comment(_))) => {
-                    removed.push(*last);
+                    removed.push(rest.len());
                     before = rest;
                 }
                 _ => {
@@ -64,13 +64,37 @@ impl Marker {
                 }
             }
         }
-        let next = siblings.get(position + 1).copied();
-        if let Some(children) = doc.children_mut(parent) {
-            children.retain(|child| !removed.contains(child));
+        let kept = before.len();
+        if !removed.is_empty() {
+            if let Some(children) = doc.children_mut(parent) {
+                let tail = children.split_off(kept);
+                let mut keep = vec![true; tail.len()];
+                for at in removed {
+                    if let Some(slot) = at.checked_sub(kept).and_then(|at| keep.get_mut(at)) {
+                        *slot = false;
+                    }
+                }
+                let survivors = tail
+                    .into_iter()
+                    .zip(keep)
+                    .filter_map(|(child, keep)| keep.then_some(child));
+                children.extend(survivors);
+            }
         }
-        if let Some(next) = next.filter(|&next| stopped && next != self.node) {
-            self.place_before(doc, parent, next);
+        let place = stopped && has_next;
+        if place {
+            self.place_last(doc, parent);
         }
+        place
+    }
+
+    /// Whether the marker is the last child of `parent`.
+    pub(crate) fn is_last_of(
+        &self,
+        doc: &Document,
+        parent: NodeId,
+    ) -> bool {
+        self.parent == Some(parent) && doc.children(parent).last() == Some(&self.node)
     }
 
     /// Records that the children of `from`, the marker among them if it is
@@ -85,24 +109,21 @@ impl Marker {
         }
     }
 
-    /// Moves the marker from wherever it is to directly before `next`, a
-    /// child of `parent`.
-    fn place_before(
+    /// Moves the marker from wherever it is to the end of `parent`'s
+    /// children.
+    fn place_last(
         &mut self,
         doc: &mut Document,
         parent: NodeId,
-        next: NodeId,
     ) {
         let marker = self.node;
         if let Some(old) = self.parent.and_then(|old| doc.children_mut(old)) {
-            old.retain(|&child| child != marker);
+            if let Some(at) = old.iter().rposition(|&child| child == marker) {
+                old.remove(at);
+            }
         }
         if let Some(children) = doc.children_mut(parent) {
-            let index = children
-                .iter()
-                .position(|&child| child == next)
-                .unwrap_or(children.len());
-            children.insert(index, marker);
+            children.push(marker);
             self.parent = Some(parent);
         }
     }

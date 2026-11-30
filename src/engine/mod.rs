@@ -1,9 +1,11 @@
 //! The single in-order pass that expands a document.
 
+mod blocks;
 mod comments;
 mod conditional;
 mod diagnostic;
 mod error;
+mod macros;
 mod property;
 
 pub use diagnostic::{Diagnostic, Expansion, Warning};
@@ -16,6 +18,7 @@ use crate::{
         read::{self, Declared},
         write,
     },
+    expr::{Env, Value},
     scope::Scopes,
     text,
 };
@@ -26,15 +29,46 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Most levels of lazy property resolution in progress at once: each
-/// resolution counts one level, plus one for each operation enclosing the
-/// name it resolves in the expression that reads it.
+/// Most levels of element content being expanded at once: the content of
+/// each element, of each macro body called, of each macro call's children,
+/// of each kept conditional and of each property block inserted counts one
+/// level while it expands.
 ///
-/// A level nests at most about 11 KiB of stack in a debug build on x86-64
-/// (a resolution reached from inside a `$(…)`), and an operation about
-/// 3 KiB, so this many, beside the deepest XML nesting and expression, fit
-/// on a 2 MiB thread with a quarter of it to spare.
-pub(crate) const MAX_DEPTH: usize = 64;
+/// It exceeds the deepest XML nesting the reader accepts
+/// ([`MAX_XML_DEPTH`](crate::dom::read::MAX_XML_DEPTH)), so every document
+/// that reads also expands without macros, with room for macro calls. A
+/// level nests at most about 1.4 KiB of stack in a debug build on x86-64
+/// (inserting a property block, or expanding a call's children).
+pub(crate) const MAX_DEPTH: usize = 512;
+
+/// Most levels of lazy property resolution in progress at once: each
+/// resolution counts one level, plus one [`OPERATIONS_PER_LEVEL`]-th of a
+/// level for each operation enclosing the name it resolves in the
+/// expression that reads it.
+///
+/// A level nests at most about 4.4 KiB of stack in a debug build on x86-64
+/// (a resolution reached through `$(…)` in text joined from several
+/// pieces), an operation at most about 1 KiB. The deepest content
+/// ([`MAX_DEPTH`]) holding the deepest lazy resolution, which ends in the
+/// deepest expression, takes about 1.4 MiB, so it fits on a 2 MiB thread
+/// (`tests/limits.rs` checks it).
+pub(crate) const MAX_LAZY_DEPTH: usize = 160;
+
+/// How many operations enclosing a resolved name count as one level of
+/// [`MAX_LAZY_DEPTH`]: about as many as nest the stack of one resolution.
+pub(crate) const OPERATIONS_PER_LEVEL: usize = 4;
+
+/// Most nodes a document may hold, those read and those copied from macro
+/// bodies and blocks together.
+pub(crate) const MAX_NODES: usize = 4_194_304;
+
+/// Most bytes of text one expansion may produce, counted as it is
+/// produced: every evaluated attribute value and text node, every string
+/// joined from several pieces or built by an expression, the text of every
+/// node copied from a macro body or block, and every diagnostic with its
+/// location. Freed text is not given back, so this also bounds the text
+/// alive at once.
+pub(crate) const MAX_PRODUCED_BYTES: usize = 256 << 20;
 
 /// Expands the file at `path`; see [`process_file`](crate::process_file).
 pub(crate) fn expand_file(
@@ -45,13 +79,15 @@ pub(crate) fn expand_file(
     let bytes = fs::read(path).map_err(|error| {
         fail(
             &files,
+            &[],
             ExpandError::Io {
                 path: path.to_path_buf(),
                 kind: error.kind(),
             },
         )
     })?;
-    let doc = read::parse(&bytes, Declared::AnyEncoding).map_err(|error| fail(&files, error))?;
+    let doc =
+        read::parse(&bytes, Declared::AnyEncoding).map_err(|error| fail(&files, &[], error))?;
     Ctx::new(options, None, files, doc).run()
 }
 
@@ -66,22 +102,23 @@ pub(crate) fn expand_str(
         let error = ExpandError::RelativeBaseDir {
             path: base_dir.to_path_buf(),
         };
-        return Err(fail(&files, error));
+        return Err(fail(&files, &[], error));
     }
-    let doc =
-        read::parse(source.as_bytes(), Declared::Utf8Only).map_err(|error| fail(&files, error))?;
+    let doc = read::parse(source.as_bytes(), Declared::Utf8Only)
+        .map_err(|error| fail(&files, &[], error))?;
     Ctx::new(options, Some(base_dir.to_path_buf()), files, doc).run()
 }
 
-/// `error` located in `files`, outside any macro call.
+/// `error` located in `files` and the macro calls `macros`.
 fn fail(
     files: &[Option<PathBuf>],
+    macros: &[MacroFrame],
     error: ExpandError,
 ) -> XacroError {
     XacroError {
         location: Box::new(Location {
             files: files.to_vec(),
-            macros: Vec::new(),
+            macros: macros.to_vec(),
         }),
         error,
     }
@@ -94,6 +131,29 @@ pub(crate) struct ArgState {
     pub(crate) value: String,
     /// Whether `$(arg)` read the value.
     pub(crate) used: bool,
+}
+
+/// What an element child is, as the expansion handles it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Child {
+    /// `xacro:property`.
+    Property,
+    /// `xacro:if` (`true`) or `xacro:unless` (`false`).
+    Conditional(bool),
+    /// `xacro:macro`.
+    Macro,
+    /// `xacro:insert_block`.
+    InsertBlock,
+    /// `xacro:call`.
+    DynamicCall,
+    /// Any other `xacro:` element.
+    Call,
+    /// An element without the `xacro:` prefix.
+    Plain,
+    /// A text node.
+    Text,
+    /// A comment, CDATA section or processing instruction.
+    Other,
 }
 
 /// The state of one expansion.
@@ -116,9 +176,21 @@ pub(crate) struct Ctx<'o> {
     symbols: Scopes,
     /// The text node that stops comment removal.
     marker: Marker,
-    /// The levels of the lazy property resolutions in progress, counted as
+    /// The levels of element content being expanded, counted as
     /// [`MAX_DEPTH`] counts them.
     depth: usize,
+    /// The levels of the lazy property resolutions in progress, counted as
+    /// [`MAX_LAZY_DEPTH`] counts them, in [`OPERATIONS_PER_LEVEL`]-ths of a
+    /// level.
+    lazy_depth: usize,
+    /// Macro calls in progress, outermost first. An error leaves the
+    /// calls it interrupted on the stack, so that it can be located.
+    macro_stack: Vec<MacroFrame>,
+    /// The bytes of text produced so far, counted as
+    /// [`MAX_PRODUCED_BYTES`] counts them.
+    produced: usize,
+    /// The parameter default being evaluated, if any.
+    default_in_progress: Option<macros::DefaultInProgress>,
 }
 
 impl<'o> Ctx<'o> {
@@ -151,6 +223,10 @@ impl<'o> Ctx<'o> {
             symbols: Scopes::new(),
             marker,
             depth: 0,
+            lazy_depth: 0,
+            macro_stack: Vec::new(),
+            produced: 0,
+            default_in_progress: None,
         }
     }
 
@@ -158,7 +234,7 @@ impl<'o> Ctx<'o> {
     fn run(mut self) -> Result<Expansion, XacroError> {
         match self.expand() {
             Ok(()) => Ok(Expansion::new(write::write(&self.doc), self.diagnostics)),
-            Err(error) => Err(fail(&self.files, error)),
+            Err(error) => Err(fail(&self.files, &self.macro_stack, error)),
         }
     }
 
@@ -180,59 +256,75 @@ impl<'o> Ctx<'o> {
             .map(|(name, _)| name.clone())
             .collect();
         for name in unused {
-            self.warn(Warning::UnusedArgument { name });
+            self.warn(Warning::UnusedArgument { name })?;
         }
         Ok(())
     }
 
-    /// Records `warning` at the current location.
+    /// Records `warning` at the current location, accounting for the
+    /// diagnostic as produced: its size and that of each file and macro
+    /// call of its location, with their text.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`produced`](Env::produced).
     fn warn(
         &mut self,
         warning: Warning,
-    ) {
+    ) -> Result<(), ExpandError> {
         let location = self.location();
+        let path = |file: &Option<PathBuf>| file.as_ref().map_or(0, |path| path.as_os_str().len());
+        let files: usize = location
+            .files
+            .iter()
+            .map(|file| size_of::<Option<PathBuf>>() + path(file))
+            .sum();
+        let macros: usize = location
+            .macros
+            .iter()
+            .map(|frame| size_of::<MacroFrame>() + frame.name.len() + path(&frame.file))
+            .sum();
+        self.produced(size_of::<Diagnostic>() + files + macros)?;
         self.diagnostics.push(Diagnostic { location, warning });
+        Ok(())
     }
 
     /// Where expansion currently is.
     fn location(&self) -> Location {
         Location {
             files: self.files.clone(),
-            macros: Vec::new(),
+            macros: self.macro_stack.clone(),
         }
     }
 
     /// Evaluates the element `id`: its attributes first, then its children
-    /// in document order.
+    /// as [`eval_children`](Self::eval_children) does.
     ///
     /// A `xacro:` attribute is an error, except `xacro:targetNamespace` on an
     /// element other than the root, which is dropped. Every other attribute
-    /// value is evaluated, and `xmlns:xacro` is removed afterwards. A child
-    /// `xacro:property` defines a property and is removed; a child
-    /// `xacro:if` or `xacro:unless` is replaced by its expanded children or
-    /// removed, as its condition decides; any other child
-    /// element whose name has the `xacro:` prefix names a macro, of which
-    /// none is defined; any other child element is evaluated recursively,
-    /// and text children are evaluated. The children are those `id` has
-    /// when its attributes are done, whatever their handling removes or
-    /// inserts.
+    /// value is evaluated, and `xmlns:xacro` is removed afterwards.
     fn eval_all(
         &mut self,
         id: NodeId,
     ) -> Result<(), ExpandError> {
+        match self.eval_attributes(id) {
+            Ok(()) => self.eval_children(id),
+            failed => failed,
+        }
+    }
+
+    /// Evaluates the attributes of the element `id`, as
+    /// [`eval_all`](Self::eval_all) describes.
+    fn eval_attributes(
+        &mut self,
+        id: NodeId,
+    ) -> Result<(), ExpandError> {
         let is_root = id == self.doc.root();
-        let Some(Node::Element {
-            qname,
-            attrs,
-            children,
-        }) = self.doc.node_mut(id)
-        else {
+        let Some(Node::Element { qname, attrs, .. }) = self.doc.node_mut(id) else {
             return Ok(());
         };
         let element = qname.clone();
-        let children = children.clone();
         let mut attrs = std::mem::take(attrs);
-
         if let Some((attribute, _)) = attrs.iter().find(|(name, _)| {
             name.starts_with("xacro:") && (is_root || name != "xacro:targetNamespace")
         }) {
@@ -244,35 +336,285 @@ impl<'o> Ctx<'o> {
         attrs.retain(|(name, _)| !name.starts_with("xacro:"));
         for (_, value) in &mut attrs {
             *value = text::eval_string(self, value)?;
+            self.produced(value.len())?;
         }
         attrs.retain(|(name, _)| name != "xmlns:xacro");
         if let Some(Node::Element { attrs: slot, .. }) = self.doc.node_mut(id) {
             *slot = attrs;
         }
+        Ok(())
+    }
 
-        for child in children {
-            match self.doc.node_mut(child) {
-                Some(Node::Element { qname, .. }) => {
-                    if qname == "xacro:property" {
-                        self.property(id, child)?;
-                    } else if qname == "xacro:if" || qname == "xacro:unless" {
-                        let element = qname.clone();
-                        self.conditional(id, child, &element)?;
-                    } else if let Some(name) = qname.strip_prefix("xacro:") {
-                        return Err(ExpandError::UndefinedMacro { name: name.into() });
-                    } else {
-                        self.eval_all(child)?;
-                    }
-                }
-                Some(Node::Text(data)) => {
-                    let data = std::mem::take(data);
-                    let evaluated = text::eval_string(self, &data)?;
-                    if let Some(Node::Text(slot)) = self.doc.node_mut(child) {
-                        *slot = evaluated;
-                    }
-                }
-                Some(Node::Comment(_) | Node::CData(_) | Node::Pi { .. }) | None => {}
+    /// Expands the children of the element `id` in document order, as one
+    /// level of [`MAX_DEPTH`].
+    ///
+    /// The children are taken from `id` and handed back one by one as they
+    /// are handled, so each handler sees the ones before it as `id`'s
+    /// children. A `xacro:property` defines a property, `xacro:macro` a
+    /// macro, and both are dropped; `xacro:if` and `xacro:unless` are
+    /// replaced by their expanded children or dropped, as their condition
+    /// decides; `xacro:insert_block` is replaced by the block it names;
+    /// `xacro:call` and any other element whose name has the `xacro:` prefix
+    /// call a macro and are replaced by its expanded body; any other element
+    /// is evaluated recursively, and text is evaluated.
+    ///
+    /// # Errors
+    ///
+    /// [`ExpandError::RecursionLimit`] carrying [`MAX_DEPTH`] when the
+    /// levels would exceed it, and the errors of handling each child.
+    fn eval_children(
+        &mut self,
+        id: NodeId,
+    ) -> Result<(), ExpandError> {
+        // Content nests this, `eval_child` and a handler once per level, so
+        // all three keep their frames small: a failed step's result is
+        // returned as it is, since `?` would hold copies of the error in a
+        // debug build.
+        if let failed @ Err(_) = self.enter() {
+            return failed;
+        }
+        let pending = self
+            .doc
+            .children_mut(id)
+            .map(std::mem::take)
+            .unwrap_or_default();
+        let mut rest = pending.as_slice();
+        while let [child, after @ ..] = rest {
+            if let failed @ Err(_) = self.eval_child(id, *child, !after.is_empty()) {
+                return failed;
             }
+            rest = after;
+        }
+        self.depth -= 1;
+        Ok(())
+    }
+
+    /// Counts one more level of content.
+    ///
+    /// # Errors
+    ///
+    /// [`ExpandError::RecursionLimit`] carrying [`MAX_DEPTH`] when the
+    /// levels would exceed it.
+    fn enter(&mut self) -> Result<(), ExpandError> {
+        if self.depth >= MAX_DEPTH {
+            return Err(ExpandError::RecursionLimit { limit: MAX_DEPTH });
+        }
+        self.depth += 1;
+        Ok(())
+    }
+
+    /// Handles `child`, which is to follow the children `parent` has now and
+    /// is followed by more when `has_next`, as
+    /// [`eval_children`](Self::eval_children) describes.
+    fn eval_child(
+        &mut self,
+        parent: NodeId,
+        child: NodeId,
+        has_next: bool,
+    ) -> Result<(), ExpandError> {
+        match self.classify(child) {
+            Child::Property => self.property(parent, child, has_next),
+            Child::Conditional(keep_if_true) => {
+                self.conditional(parent, child, keep_if_true, has_next)
+            }
+            Child::Macro => self.define_macro(parent, child, has_next),
+            Child::InsertBlock => self.insert_block(parent, child),
+            Child::DynamicCall => self.call(parent, child, has_next, true),
+            Child::Call => self.call(parent, child, has_next, false),
+            Child::Plain => self.plain(parent, child),
+            Child::Text => self.eval_text_node(parent, child),
+            Child::Other => {
+                self.append(parent, child);
+                Ok(())
+            }
+        }
+    }
+
+    /// Evaluates the element `child` without the `xacro:` prefix and makes
+    /// it the last child of `parent`.
+    fn plain(
+        &mut self,
+        parent: NodeId,
+        child: NodeId,
+    ) -> Result<(), ExpandError> {
+        let evaluated = self.eval_all(child);
+        if evaluated.is_ok() {
+            self.append(parent, child);
+        }
+        evaluated
+    }
+
+    /// What the node `id` is, as [`eval_children`](Self::eval_children)
+    /// handles it.
+    fn classify(
+        &self,
+        id: NodeId,
+    ) -> Child {
+        match self.doc.node(id) {
+            Some(Node::Element { qname, .. }) => match qname.strip_prefix("xacro:") {
+                Some("property") => Child::Property,
+                Some("if") => Child::Conditional(true),
+                Some("unless") => Child::Conditional(false),
+                Some("macro") => Child::Macro,
+                Some("insert_block") => Child::InsertBlock,
+                Some("call") => Child::DynamicCall,
+                Some(_) => Child::Call,
+                None => Child::Plain,
+            },
+            Some(Node::Text(_)) => Child::Text,
+            Some(Node::Comment(_) | Node::CData(_) | Node::Pi { .. }) | None => Child::Other,
+        }
+    }
+
+    /// Evaluates the text node `id` in place and makes it the last child of
+    /// `parent`.
+    fn eval_text_node(
+        &mut self,
+        parent: NodeId,
+        id: NodeId,
+    ) -> Result<(), ExpandError> {
+        if let Some(Node::Text(data)) = self.doc.node_mut(id) {
+            let data = std::mem::take(data);
+            let evaluated = text::eval_string(self, &data)?;
+            self.produced(evaluated.len())?;
+            if let Some(Node::Text(slot)) = self.doc.node_mut(id) {
+                *slot = evaluated;
+            }
+        }
+        self.append(parent, id);
+        Ok(())
+    }
+
+    /// Makes `child` the last child of `parent`.
+    fn append(
+        &mut self,
+        parent: NodeId,
+        child: NodeId,
+    ) {
+        if let Some(children) = self.doc.children_mut(parent) {
+            children.push(child);
+        }
+    }
+
+    /// Moves the children of the element `source` to the end of `parent`'s,
+    /// or directly before the comment marker when `marker_placed` says the
+    /// marker was placed for `source` and it is still `parent`'s last child,
+    /// and lifts `source`'s namespace declarations to `parent`.
+    ///
+    /// # Errors
+    ///
+    /// [`ExpandError::NamespaceConflict`] as
+    /// [`lift_namespaces`](Self::lift_namespaces) reports it.
+    fn splice(
+        &mut self,
+        parent: NodeId,
+        source: NodeId,
+        marker_placed: bool,
+    ) -> Result<(), ExpandError> {
+        self.lift_namespaces(source, parent)?;
+        let before_marker = marker_placed && self.marker.is_last_of(&self.doc, parent);
+        self.marker.moved(source, parent);
+        let content = self
+            .doc
+            .children_mut(source)
+            .map(std::mem::take)
+            .unwrap_or_default();
+        if let Some(children) = self.doc.children_mut(parent) {
+            let at = if before_marker {
+                children.len().saturating_sub(1)
+            } else {
+                children.len()
+            };
+            children.splice(at..at, content);
+        }
+        Ok(())
+    }
+
+    /// Adds the namespace declarations (`xmlns:prefix`, `xmlns:xacro`
+    /// excepted) of the element `from` to the element `to`, which keeps
+    /// those it has.
+    ///
+    /// # Errors
+    ///
+    /// [`ExpandError::NamespaceConflict`] when `to` declares one of the
+    /// prefixes with a different namespace.
+    fn lift_namespaces(
+        &mut self,
+        from: NodeId,
+        to: NodeId,
+    ) -> Result<(), ExpandError> {
+        let declarations: Vec<(String, String)> = match self.doc.node(from) {
+            Some(Node::Element { attrs, .. }) => attrs
+                .iter()
+                .filter(|(name, _)| name.starts_with("xmlns:") && name != "xmlns:xacro")
+                .cloned()
+                .collect(),
+            _ => return Ok(()),
+        };
+        let Some(Node::Element { attrs, .. }) = self.doc.node_mut(to) else {
+            return Ok(());
+        };
+        for (name, value) in declarations {
+            match attrs.iter().find(|(existing, _)| *existing == name) {
+                Some((_, existing)) if *existing != value => {
+                    return Err(ExpandError::NamespaceConflict {
+                        prefix: name.trim_start_matches("xmlns:").into(),
+                        existing: existing.clone(),
+                        new: value,
+                    });
+                }
+                Some(_) => {}
+                None => attrs.push((name, value)),
+            }
+        }
+        Ok(())
+    }
+
+    /// Adds a deep copy of the node `id` to the document, attached
+    /// nowhere, and accounts for its text.
+    ///
+    /// # Errors
+    ///
+    /// [`ExpandError::SizeLimit`] carrying [`MAX_NODES`] when the document
+    /// would hold more nodes, and the errors of
+    /// [`produced`](Env::produced) for the copied text.
+    fn copy(
+        &mut self,
+        id: NodeId,
+    ) -> Result<NodeId, ExpandError> {
+        let (copy, bytes) = self.doc.copy(id);
+        if self.doc.len() > MAX_NODES {
+            return Err(ExpandError::SizeLimit { limit: MAX_NODES });
+        }
+        self.produced(bytes)?;
+        Ok(copy)
+    }
+}
+
+impl Env for Ctx<'_> {
+    fn resolve(
+        &mut self,
+        name: &str,
+        nesting: usize,
+    ) -> Result<Option<Value>, ExpandError> {
+        self.resolve_property(name, nesting)
+    }
+
+    /// Adds `bytes` to the text produced so far.
+    ///
+    /// # Errors
+    ///
+    /// [`ExpandError::SizeLimit`] carrying [`MAX_PRODUCED_BYTES`] when the
+    /// total would exceed it.
+    fn produced(
+        &mut self,
+        bytes: usize,
+    ) -> Result<(), ExpandError> {
+        self.produced = self.produced.saturating_add(bytes);
+        if self.produced > MAX_PRODUCED_BYTES {
+            return Err(ExpandError::SizeLimit {
+                limit: MAX_PRODUCED_BYTES,
+            });
         }
         Ok(())
     }

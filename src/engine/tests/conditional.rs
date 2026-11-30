@@ -206,23 +206,18 @@ fn comments_before_a_conditional_are_removed() {
 
 #[test]
 fn the_marker_follows_the_children_it_was_placed_among() {
-    let mut doc = parse(
-        b"<a><w><x/><t/><y/></w><b><z/><u/><v/></b></a>",
-        Declared::Utf8Only,
-    )
-    .unwrap();
+    let mut doc = parse(b"<a><w><x/></w><b><z/></b></a>", Declared::Utf8Only).unwrap();
     let root = doc.root();
     let [w, b] = doc.children(root).try_into().unwrap();
-    let [_, t, _] = doc.children(w).try_into().unwrap();
-    let [_, u, _] = doc.children(b).try_into().unwrap();
     let mut marker = Marker::new(&mut doc);
-    marker.remove_previous_comments(&mut doc, w, t);
-    assert_eq!(doc.children(w).len(), 4);
+    assert!(marker.remove_previous_comments(&mut doc, w, true));
+    assert_eq!(doc.children(w).len(), 2);
     // Hoist the children of `w`, the marker among them, into the root.
     let hoisted = std::mem::take(doc.children_mut(w).unwrap());
     doc.children_mut(root).unwrap().splice(0..1, hoisted);
     marker.moved(w, root);
-    marker.remove_previous_comments(&mut doc, b, u);
-    assert_eq!(doc.children(root).len(), 4);
-    assert_eq!(doc.children(b).len(), 4);
+    assert!(marker.remove_previous_comments(&mut doc, b, true));
+    assert_eq!(doc.children(root).len(), 2);
+    assert_eq!(doc.children(b).len(), 2);
+    assert!(marker.is_last_of(&doc, b));
 }

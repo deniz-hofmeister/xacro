@@ -1,16 +1,16 @@
 //! The tree-walking evaluator of parsed expressions.
 
 use super::{
-    ExprError, Resolve, builtins,
+    Env, ExprError, builtins,
     parse::{Compare, Expr},
-    value::{self, Value},
+    value::{self, Arith, Value},
 };
 
 /// Evaluates `expr`, which `nesting` operations enclose, with Python's
-/// semantics, looking each name up with `resolve` first and among the global
-/// names when it finds none.
-///
-/// `resolve` is given the name and the number of operations enclosing it.
+/// semantics, looking each name up with [`Env::resolve`] first and among the global
+/// names when it finds none, given the name and the number of operations
+/// enclosing it. Each string an arithmetic operation produces is reported
+/// to [`Env::produced`].
 /// `and` and `or` return one of their operands and evaluate the right one
 /// only when it decides the result; `not` returns a bool; a comparison chain
 /// evaluates each operand at most once and stops at the first false link;
@@ -21,75 +21,160 @@ use super::{
 /// # Errors
 ///
 /// The errors of the [`value`] operations and of global name lookup, and
-/// those of `resolve` as [`ExprError::Resolve`]. Evaluating
+/// those of `env` as [`ExprError::Resolve`]. Evaluating
 /// attribute access is [`ExprError::Unsupported`].
 pub(crate) fn eval(
     expr: &Expr,
     nesting: usize,
-    resolve: &mut Resolve<'_>,
+    env: &mut dyn Env,
 ) -> Result<Value, ExprError> {
+    // Each arm with operands is a function of its own: this one is on the
+    // stack once per level of the expression, so it keeps no temporaries.
     let inner = nesting + 1;
     match expr {
         Expr::Literal(value) => Ok(value.clone()),
-        Expr::Name(name) => match resolve(name, nesting) {
-            Ok(Some(value)) => Ok(value),
-            Ok(None) => builtins::lookup(name),
-            Err(error) => Err(ExprError::Resolve(Box::new(error))),
-        },
-        Expr::Attribute { value, name } => {
-            eval(value, inner, resolve)?;
-            Err(ExprError::Unsupported {
-                construct: format!("attribute .{name}"),
-            })
-        }
-        Expr::Negate(operand) => value::negate(&eval(operand, inner, resolve)?),
-        Expr::Plus(operand) => value::plus(&eval(operand, inner, resolve)?),
-        Expr::Not(operand) => Ok(Value::Bool(!eval(operand, inner, resolve)?.is_true())),
-        Expr::Arith { op, left, right } => value::arith(
-            *op,
-            &eval(left, inner, resolve)?,
-            &eval(right, inner, resolve)?,
-        ),
-        Expr::And(left, right) => {
-            let left = eval(left, inner, resolve)?;
-            if left.is_true() {
-                eval(right, inner, resolve)
-            } else {
-                Ok(left)
-            }
-        }
-        Expr::Or(left, right) => {
-            let left = eval(left, inner, resolve)?;
-            if left.is_true() {
-                Ok(left)
-            } else {
-                eval(right, inner, resolve)
-            }
-        }
-        Expr::Compare { first, rest } => {
-            let mut left = eval(first, inner, resolve)?;
-            for (op, right) in rest {
-                let right = eval(right, inner, resolve)?;
-                if !compare(*op, &left, &right)? {
-                    return Ok(Value::Bool(false));
-                }
-                left = right;
-            }
-            Ok(Value::Bool(true))
-        }
+        Expr::Name(name) => name_value(name, nesting, env),
+        Expr::Attribute { value, name } => attribute(value, name, inner, env),
+        Expr::Negate(operand) => unary(value::negate, operand, inner, env),
+        Expr::Plus(operand) => unary(value::plus, operand, inner, env),
+        Expr::Not(operand) => not(operand, inner, env),
+        Expr::Arith { op, left, right } => arith(*op, left, right, inner, env),
+        Expr::And(left, right) => and_or(true, left, right, inner, env),
+        Expr::Or(left, right) => and_or(false, left, right, inner, env),
+        Expr::Compare { first, rest } => comparison(first, rest, inner, env),
         Expr::Ternary {
             condition,
             then,
             otherwise,
-        } => {
-            if eval(condition, inner, resolve)?.is_true() {
-                eval(then, inner, resolve)
-            } else {
-                eval(otherwise, inner, resolve)
-            }
-        }
+        } => ternary(condition, then, otherwise, inner, env),
     }
 }
+
+/// The value of the name `name`, which `nesting` operations enclose.
+fn name_value(
+    name: &str,
+    nesting: usize,
+    env: &mut dyn Env,
+) -> Result<Value, ExprError> {
+    match env.resolve(name, nesting) {
+        Ok(Some(value)) => Ok(value),
+        Ok(None) => builtins::lookup(name),
+        Err(error) => Err(ExprError::Resolve(Box::new(error))),
+    }
+}
+
+/// Evaluates `value`, then fails: attribute access `.name` is unsupported.
+fn attribute(
+    value: &Expr,
+    name: &str,
+    nesting: usize,
+    env: &mut dyn Env,
+) -> Result<Value, ExprError> {
+    eval(value, nesting, env)?;
+    Err(ExprError::Unsupported {
+        construct: format!("attribute .{name}"),
+    })
+}
+
+/// `op` applied to the value of `operand`.
+fn unary(
+    op: fn(&Value) -> Result<Value, ExprError>,
+    operand: &Expr,
+    nesting: usize,
+    env: &mut dyn Env,
+) -> Result<Value, ExprError> {
+    op(&eval(operand, nesting, env)?)
+}
+
+/// `not operand`.
+fn not(
+    operand: &Expr,
+    nesting: usize,
+    env: &mut dyn Env,
+) -> Result<Value, ExprError> {
+    Ok(Value::Bool(!eval(operand, nesting, env)?.is_true()))
+}
+
+/// `left op right`, reporting a string result to [`Env::produced`].
+fn arith(
+    op: Arith,
+    left: &Expr,
+    right: &Expr,
+    nesting: usize,
+    env: &mut dyn Env,
+) -> Result<Value, ExprError> {
+    let left = eval(left, nesting, env)?;
+    let right = eval(right, nesting, env)?;
+    combine(op, &left, &right, env)
+}
+
+/// `left op right` on values, reporting a string result to
+/// [`Env::produced`]; apart from [`arith`] to keep its temporaries off the
+/// recursion.
+fn combine(
+    op: Arith,
+    left: &Value,
+    right: &Value,
+    env: &mut dyn Env,
+) -> Result<Value, ExprError> {
+    let value = value::arith(op, left, right)?;
+    if let Value::Str(text) = &value {
+        env.produced(text.len())
+            .map_err(|error| ExprError::Resolve(Box::new(error)))?;
+    }
+    Ok(value)
+}
+
+/// `left and right` when `is_and`, else `left or right`: the left operand
+/// when it decides the result, else the right one.
+fn and_or(
+    is_and: bool,
+    left: &Expr,
+    right: &Expr,
+    nesting: usize,
+    env: &mut dyn Env,
+) -> Result<Value, ExprError> {
+    let left = eval(left, nesting, env)?;
+    if left.is_true() == is_and {
+        eval(right, nesting, env)
+    } else {
+        Ok(left)
+    }
+}
+
+/// The comparison chain `first op right …`.
+fn comparison(
+    first: &Expr,
+    rest: &[(Compare, Expr)],
+    nesting: usize,
+    env: &mut dyn Env,
+) -> Result<Value, ExprError> {
+    let mut left = eval(first, nesting, env)?;
+    for (op, right) in rest {
+        let right = eval(right, nesting, env)?;
+        if !compare(*op, &left, &right)? {
+            return Ok(Value::Bool(false));
+        }
+        left = right;
+    }
+    Ok(Value::Bool(true))
+}
+
+/// `then if condition else otherwise`.
+fn ternary(
+    condition: &Expr,
+    then: &Expr,
+    otherwise: &Expr,
+    nesting: usize,
+    env: &mut dyn Env,
+) -> Result<Value, ExprError> {
+    if eval(condition, nesting, env)?.is_true() {
+        eval(then, nesting, env)
+    } else {
+        eval(otherwise, nesting, env)
+    }
+}
+
 /// `left op right` for one link of a comparison chain.
 fn compare(
     op: Compare,

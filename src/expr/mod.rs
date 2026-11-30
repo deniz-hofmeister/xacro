@@ -24,14 +24,39 @@ pub(crate) const MAX_EXPR_DEPTH: usize = 64;
 /// Largest string, in bytes, an expression may produce.
 pub(crate) const MAX_STRING_BYTES: usize = 16 << 20;
 
-/// Looks up a name an expression reads among the document's properties,
-/// given the name and the number of operations enclosing it in the
-/// expression: `Ok(None)` when no property has the name, which leaves it to
-/// the global names.
-pub(crate) type Resolve<'a> = dyn FnMut(&str, usize) -> Result<Option<Value>, ExpandError> + 'a;
+/// What an expression sees of the expansion evaluating it.
+pub(crate) trait Env {
+    /// Looks up a name the expression reads among the document's
+    /// properties, given the name and the number of operations enclosing it
+    /// in the expression: `Ok(None)` when no property has the name, which
+    /// leaves it to the global names.
+    ///
+    /// # Errors
+    ///
+    /// Any error resolving the property meets; the evaluation passes it on
+    /// unchanged.
+    fn resolve(
+        &mut self,
+        name: &str,
+        nesting: usize,
+    ) -> Result<Option<Value>, ExpandError>;
+
+    /// Accounts for a string of `bytes` bytes the expression has just
+    /// produced.
+    ///
+    /// # Errors
+    ///
+    /// Any error the accounting reports, such as a budget being exhausted;
+    /// the evaluation stops and passes it on unchanged.
+    fn produced(
+        &mut self,
+        bytes: usize,
+    ) -> Result<(), ExpandError>;
+}
 
 /// Evaluates the expression `source`, ignoring surrounding whitespace, with
-/// `resolve` looking up each name it reads before the global names.
+/// `env` looking up each name it reads before the global names and
+/// accounting for each string it produces.
 ///
 /// # Errors
 ///
@@ -39,7 +64,7 @@ pub(crate) type Resolve<'a> = dyn FnMut(&str, usize) -> Result<Option<Value>, Ex
 /// [`ExpandError::UnsupportedConstruct`], [`ExpandError::DunderName`],
 /// [`ExpandError::UnrepresentableLiteral`] carrying the literal, and
 /// [`ExpandError::ExpressionTooDeep`] carrying [`MAX_EXPR_DEPTH`] for nesting
-/// beyond it; while evaluating it, the errors of `resolve` unchanged,
+/// beyond it; while evaluating it, the errors of `env` unchanged,
 /// [`ExpandError::UndefinedName`], [`ExpandError::TypeMismatch`],
 /// [`ExpandError::DivisionByZero`], [`ExpandError::DomainError`],
 /// [`ExpandError::Overflow`] and [`ExpandError::SizeLimit`] carrying
@@ -47,10 +72,38 @@ pub(crate) type Resolve<'a> = dyn FnMut(&str, usize) -> Result<Option<Value>, Ex
 /// expression without its surrounding whitespace.
 pub(crate) fn evaluate(
     source: &str,
-    resolve: &mut Resolve<'_>,
+    env: &mut dyn Env,
 ) -> Result<Value, ExpandError> {
     let source = source.trim();
+    match read(source) {
+        Ok(expr) => eval::eval(&expr, 0, env).map_err(|error| ExpandError::from((error, source))),
+        Err(error) => Err(error),
+    }
+}
+
+/// The expression `source` parsed; apart from [`evaluate`] to keep the
+/// tokens off the stack while it evaluates.
+///
+/// # Errors
+///
+/// The reading errors of [`evaluate`].
+fn read(source: &str) -> Result<parse::Expr, ExpandError> {
     let tokens = lex::lex(source).map_err(|error| (error, source))?;
-    let expr = parse::parse(&tokens, source.len()).map_err(|error| (error, source))?;
-    eval::eval(&expr, 0, resolve).map_err(|error| ExpandError::from((error, source)))
+    Ok(parse::parse(&tokens, source.len()).map_err(|error| (error, source))?)
+}
+
+/// The identifiers the expression `source` reads, in order, attribute
+/// names after `.` included; empty when `source` does not lex.
+pub(crate) fn names(source: &str) -> Vec<String> {
+    lex::lex(source.trim())
+        .map(|tokens| {
+            tokens
+                .into_iter()
+                .filter_map(|spanned| match spanned.token {
+                    lex::Token::Name(name) => Some(name.to_owned()),
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }

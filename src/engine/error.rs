@@ -709,8 +709,8 @@ pub enum ExpandError {
         /// The most bindings allowed in scope.
         limit: usize,
     },
-    /// Macro calls, includes or property resolutions nest deeper than the
-    /// limit.
+    /// Element content, macro calls, block insertions, includes or lazy
+    /// property resolutions nest deeper than their limit.
     #[error("expansion nesting exceeds {limit} levels")]
     #[non_exhaustive]
     RecursionLimit {

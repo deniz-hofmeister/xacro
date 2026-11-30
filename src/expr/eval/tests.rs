@@ -2,13 +2,49 @@
 //! of each result. Expected texts follow Python's documented rules.
 
 use super::eval;
-use crate::expr::{ExprError, MAX_EXPR_DEPTH, MAX_STRING_BYTES, lex::lex, parse::parse, text};
+use crate::{
+    ExpandError,
+    expr::{Env, ExprError, MAX_EXPR_DEPTH, MAX_STRING_BYTES, Value, lex::lex, parse::parse, text},
+};
+
+/// An environment that resolves every name to `value`, recording each
+/// name and its nesting, and records the size of each produced string.
+#[derive(Default)]
+struct Recorder {
+    /// What every name resolves to.
+    value: Option<Value>,
+    /// The names resolved, with their nesting.
+    resolved: Vec<(String, usize)>,
+    /// The sizes of the strings produced.
+    produced: Vec<usize>,
+}
+
+impl Env for Recorder {
+    fn resolve(
+        &mut self,
+        name: &str,
+        nesting: usize,
+    ) -> Result<Option<Value>, ExpandError> {
+        self.resolved.push((name.into(), nesting));
+        Ok(self.value.clone())
+    }
+
+    fn produced(
+        &mut self,
+        bytes: usize,
+    ) -> Result<(), ExpandError> {
+        self.produced.push(bytes);
+        Ok(())
+    }
+}
 
 /// The value of `source`.
-fn value(source: &str) -> Result<crate::expr::Value, ExprError> {
-    eval(&parse(&lex(source)?, source.len())?, 0, &mut |_, _| {
-        Ok(None)
-    })
+fn value(source: &str) -> Result<Value, ExprError> {
+    eval(
+        &parse(&lex(source)?, source.len())?,
+        0,
+        &mut Recorder::default(),
+    )
 }
 
 /// The text of the value of `source`.
@@ -320,19 +356,19 @@ fn other_operand_kinds_are_type_mismatches() {
 #[test]
 fn a_name_is_resolved_with_the_number_of_operations_enclosing_it() {
     let source = "a + -(b * (c if d else e))";
-    let mut seen = Vec::new();
+    let mut env = Recorder {
+        value: Some(Value::Int(1)),
+        ..Recorder::default()
+    };
     let result = eval(
         &parse(&lex(source).unwrap(), source.len()).unwrap(),
         0,
-        &mut |name, nesting| {
-            seen.push((name.to_string(), nesting));
-            Ok(Some(crate::expr::Value::Int(1)))
-        },
+        &mut env,
     );
     assert_eq!(result.map(|value| text(&value)), Ok(Ok("0".into())));
     let expected = [("a", 1), ("b", 3), ("d", 4), ("c", 4)];
     assert_eq!(
-        seen,
+        env.resolved,
         expected.map(|(name, nesting)| (name.to_string(), nesting))
     );
 }
@@ -370,4 +406,53 @@ fn operator_chains_nest_up_to_the_limit() {
     let sum = |terms: usize| vec!["1"; terms].join("+");
     assert_eq!(show(&sum(MAX_EXPR_DEPTH + 1)), "65");
     assert_eq!(value(&sum(MAX_EXPR_DEPTH + 2)), Err(ExprError::TooDeep));
+}
+
+#[test]
+fn each_produced_string_is_reported() {
+    let source = "'ab' + 'c' * 3 + str_not_counted";
+    let mut env = Recorder {
+        value: Some(Value::Str("x".into())),
+        ..Recorder::default()
+    };
+    let result = eval(
+        &parse(&lex(source).unwrap(), source.len()).unwrap(),
+        0,
+        &mut env,
+    );
+    assert_eq!(result.map(|value| text(&value)), Ok(Ok("abcccx".into())));
+    assert_eq!(env.produced, [3, 5, 6]);
+}
+
+#[test]
+fn a_failed_report_stops_the_evaluation() {
+    struct Exhausted;
+    impl Env for Exhausted {
+        fn resolve(
+            &mut self,
+            _: &str,
+            _: usize,
+        ) -> Result<Option<Value>, ExpandError> {
+            Ok(None)
+        }
+
+        fn produced(
+            &mut self,
+            _: usize,
+        ) -> Result<(), ExpandError> {
+            Err(ExpandError::SizeLimit { limit: 1 })
+        }
+    }
+    let source = "'a' * 2";
+    let result = eval(
+        &parse(&lex(source).unwrap(), source.len()).unwrap(),
+        0,
+        &mut Exhausted,
+    );
+    assert_eq!(
+        result,
+        Err(ExprError::Resolve(Box::new(ExpandError::SizeLimit {
+            limit: 1
+        })))
+    );
 }

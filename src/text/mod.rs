@@ -3,7 +3,7 @@
 use crate::{
     ExpandError,
     engine::Ctx,
-    expr::{self, MAX_STRING_BYTES, Value},
+    expr::{self, Env, MAX_STRING_BYTES, Value},
     subst,
 };
 
@@ -85,26 +85,96 @@ pub(crate) fn lex(text: &str) -> Result<Vec<Token<'_>>, ExpandError> {
 /// of [`eval_string`] for the source of each `${…}` and `$(…)`, and, when
 /// tokens are joined, [`ExpandError::NotStringifiable`] for a value without
 /// text, naming `text` as the expression, and [`ExpandError::SizeLimit`]
-/// for text beyond [`MAX_STRING_BYTES`].
+/// for text beyond [`MAX_STRING_BYTES`] or beyond what the expansion may
+/// still produce.
 pub(crate) fn eval_text(
     ctx: &mut Ctx<'_>,
     text: &str,
 ) -> Result<Value, ExpandError> {
-    let tokens = lex(text)?;
-    if let [token] = tokens.as_slice() {
-        return eval_token(ctx, *token);
+    // This and the functions it recurses through keep their frames small:
+    // a lazy property resolution nests them once per level.
+    match lex(text) {
+        Ok(tokens) => match tokens.as_slice() {
+            [token] => eval_token(ctx, *token),
+            tokens => join(ctx, text, tokens),
+        },
+        Err(error) => Err(error),
     }
+}
+
+/// The text of the values of `tokens`, the tokens of `text`, joined.
+///
+/// # Errors
+///
+/// Those of [`eval_text`] when tokens are joined.
+fn join(
+    ctx: &mut Ctx<'_>,
+    text: &str,
+    tokens: &[Token<'_>],
+) -> Result<Value, ExpandError> {
     let mut out = String::new();
+    let mut done = Ok(());
     for token in tokens {
-        let value = eval_token(ctx, token)?;
-        out.push_str(&expr::text(&value).map_err(|error| (error, text))?);
-        if out.len() > MAX_STRING_BYTES {
-            return Err(ExpandError::SizeLimit {
-                limit: MAX_STRING_BYTES,
-            });
+        done = join_one(ctx, &mut out, *token, text);
+        if done.is_err() {
+            break;
         }
     }
+    match done {
+        Ok(()) => joined(ctx, out),
+        Err(error) => Err(error),
+    }
+}
+
+/// Appends the text of the value of `token`, one of `text`, to `out`.
+///
+/// # Errors
+///
+/// Those of [`eval_token`] and [`append`].
+fn join_one(
+    ctx: &mut Ctx<'_>,
+    out: &mut String,
+    token: Token<'_>,
+    text: &str,
+) -> Result<(), ExpandError> {
+    match eval_token(ctx, token) {
+        Ok(value) => append(out, &value, text),
+        Err(error) => Err(error),
+    }
+}
+
+/// The text `out` joined from tokens, accounted for as produced.
+///
+/// # Errors
+///
+/// [`ExpandError::SizeLimit`] beyond what the expansion may still produce.
+fn joined(
+    ctx: &mut Ctx<'_>,
+    out: String,
+) -> Result<Value, ExpandError> {
+    ctx.produced(out.len())?;
     Ok(Value::Str(out.into()))
+}
+
+/// Appends the text of `value`, a token's value in `text`, to `out`.
+///
+/// # Errors
+///
+/// [`ExpandError::NotStringifiable`] naming `text` for a value without
+/// text, and [`ExpandError::SizeLimit`] when `out` would exceed
+/// [`MAX_STRING_BYTES`].
+fn append(
+    out: &mut String,
+    value: &Value,
+    text: &str,
+) -> Result<(), ExpandError> {
+    out.push_str(&expr::text(value).map_err(|error| (error, text))?);
+    if out.len() > MAX_STRING_BYTES {
+        return Err(ExpandError::SizeLimit {
+            limit: MAX_STRING_BYTES,
+        });
+    }
+    Ok(())
 }
 
 /// Evaluates `text` as [`eval_text`] does and returns the text of the value.
@@ -117,8 +187,23 @@ pub(crate) fn eval_string(
     ctx: &mut Ctx<'_>,
     text: &str,
 ) -> Result<String, ExpandError> {
-    let value = eval_text(ctx, text)?;
-    Ok(expr::text(&value).map_err(|error| (error, text))?)
+    match eval_text(ctx, text) {
+        Ok(value) => to_text(&value, text),
+        Err(error) => Err(error),
+    }
+}
+
+/// The text of `value`, the value of `text`.
+///
+/// # Errors
+///
+/// [`ExpandError::NotStringifiable`] naming `text` for a value without
+/// text.
+fn to_text(
+    value: &Value,
+    text: &str,
+) -> Result<String, ExpandError> {
+    Ok(expr::text(value).map_err(|error| (error, text))?)
 }
 
 /// The value of one token.
@@ -128,17 +213,48 @@ fn eval_token(
 ) -> Result<Value, ExpandError> {
     match token {
         Token::Text(piece) | Token::Escaped(piece) => Ok(Value::Str(piece.into())),
-        Token::Expr(source) => {
-            let source = eval_string(ctx, source)?;
-            expr::evaluate(&source, &mut |name, nesting| ctx.resolve(name, nesting))
-        }
-        Token::Extension(body) => {
-            let body = eval_string(ctx, body)?;
-            let value =
-                subst::substitute(&body, &mut ctx.args, ctx.options, ctx.base_dir.as_deref())?;
-            Ok(Value::Str(value.into()))
-        }
+        Token::Expr(source) => expression(ctx, source),
+        Token::Extension(body) => extension(ctx, body),
     }
+}
+
+/// The value of `${source}`: `source` is evaluated as text, checked as
+/// [`Ctx::check_default`] does, then evaluated as an expression.
+fn expression(
+    ctx: &mut Ctx<'_>,
+    source: &str,
+) -> Result<Value, ExpandError> {
+    match eval_string(ctx, source) {
+        Ok(source) => match ctx.check_default(&source) {
+            Ok(()) => expr::evaluate(&source, ctx),
+            Err(error) => Err(error),
+        },
+        Err(error) => Err(error),
+    }
+}
+
+/// The value of `$(body)`: `body` is evaluated as text, then substituted.
+fn extension(
+    ctx: &mut Ctx<'_>,
+    body: &str,
+) -> Result<Value, ExpandError> {
+    match eval_string(ctx, body) {
+        Ok(body) => substitute(ctx, &body),
+        Err(error) => Err(error),
+    }
+}
+
+/// The value of `$(body)` once `body` is evaluated.
+///
+/// # Errors
+///
+/// Those of [`subst::substitute`].
+fn substitute(
+    ctx: &mut Ctx<'_>,
+    body: &str,
+) -> Result<Value, ExpandError> {
+    let value = subst::substitute(body, &mut ctx.args, ctx.options, ctx.base_dir.as_deref())?;
+    Ok(Value::Str(value.into()))
 }
 
 #[cfg(test)]

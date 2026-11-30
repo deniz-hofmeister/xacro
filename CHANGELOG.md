@@ -9,9 +9,9 @@ Releases up to and including 0.1.3 predate this file.
 ## [Unreleased]
 
 The processing core is being rewritten: expansion is a single in-order pass
-over the crate's own XML document model. Every `xacro:` element other than
-`xacro:property`, `xacro:if` and `xacro:unless` is still reported as an
-undefined macro, and every name in a `${…}` expression that no property
+over the crate's own XML document model. `xacro:include`, `xacro:arg`,
+`xacro:element` and `xacro:attribute` are still reported as undefined
+macros, and every name in a `${…}` expression that no property
 defines as undefined or unsupported, until its feature lands.
 
 ### Breaking
@@ -59,6 +59,33 @@ defines as undefined or unsupported, until its feature lands.
   condition with a leading zero (`01`), and an attribute other than `value`,
   a namespace declaration (`xmlns:p`) included: the kept content replaces
   the element, so its declarations would be lost.
+- Macro definitions and calls that upstream xacro accepts silently or with
+  a printed warning are errors: a duplicate, malformed or non-identifier
+  parameter name, a default on a block parameter, an empty `x:=` default,
+  a macro name that is empty, contains `.`, starts with `xacro:` (upstream
+  strips it) or names a xacro element or `call`; non-whitespace text,
+  CDATA or processing instructions inside a call (upstream drops them),
+  `xacro:property`, `xacro:macro` or `xacro:arg` directly inside a call
+  (upstream defines them in the caller); a default that names another
+  parameter of the macro (upstream reads the caller's property of that
+  name); forwarding one of upstream's globals; both `*b` and `**b` visible
+  to `xacro:insert_block` (upstream prefers `**b`); content inside
+  `xacro:insert_block`; and namespace declarations lifted from a macro that
+  conflict with the parent's.
+- **Silent:** parameters are separated by any XML whitespace. Upstream,
+  after a parameter with a default, keeps the text only up to the first
+  line feed that follows more text and drops the parameters after it
+  without notice (`x:=1&#10;y:=2&#10;z:=3` declares no `z`).
+  Whitespace-only `params` declares no parameter, where upstream fails.
+- **Silent:** namespace declarations (`xmlns:p`) are lifted to the parent
+  from a kept `xacro:if` or `xacro:unless` (where the macro calls inside it
+  lifted them) and from the element of a `**b` block whose children are
+  inserted; upstream drops them there.
+- **Silent:** a block passed to a macro is evaluated once, in the caller,
+  and inserted as it is; upstream evaluates it again where it is inserted,
+  which differs only for text that still contains `${`, `$(` or `$$`
+  after the first evaluation. The `name` and `params` of a macro element
+  are never evaluated, where upstream evaluates them at every call.
 
 ### Added
 
@@ -68,8 +95,8 @@ defines as undefined or unsupported, until its feature lands.
   coerced to an int, float or bool where Python's `int()` or `float()` or
   the words `true` / `True` / `false` / `False` read it (so `1.50` is written
   `1.5`), and `'…'` quotes are removed. A cycle of properties is an error
-  naming the chain. Lazy resolutions in progress count at most 64 levels,
-  one each plus one per operator enclosing the name resolved.
+  naming the chain. Lazy resolutions in progress count at most 160 levels,
+  one each plus a quarter per operator enclosing the name resolved.
   `Warning::RedefinedGlobal` reports a property named like one of upstream
   xacro's globals. Comments directly before a property are removed, as
   upstream does.
@@ -77,6 +104,22 @@ defines as undefined or unsupported, until its feature lands.
   branch is expanded in the enclosing scope and replaces the element, and a
   dropped branch is removed without anything inside it being evaluated.
   Comments directly before a conditional are removed, as upstream does.
+- Macros: `xacro:macro` definitions, calls (`<xacro:NAME>` and
+  `xacro:call` with a computed name), parameters with defaults (`x:=1`),
+  forwarding (`x:=^`, `x:=^|default`) and blocks (`*b`, `**b`),
+  `xacro:insert_block`, and properties without a value as blocks. Arguments
+  are evaluated eagerly in the caller and coerced; defaults are evaluated
+  in the caller's scope at each call; a body runs in a new scope nested in
+  the caller's, and the namespace declarations of the macro element move
+  to the call's parent. `Location::macros` names the calls in progress.
+  Comments directly before a definition or call are removed, as upstream
+  does.
+- Expansion is bounded: element content, macro calls, block insertions and
+  conditionals nest at most 512 levels; a document holds at most 4,194,304
+  nodes; and one expansion produces at most 256 MiB of text and
+  diagnostics, so a recursive or exponential document fails instead of
+  exhausting the stack or memory. Many sibling properties and conditionals
+  cost linear time.
 - `${…}` expressions over `None`, bools, 64-bit ints, finite floats and
   strings, with Python's semantics: true division, floor division and
   modulo, right-associative `**`, chained comparisons, `in` on strings,

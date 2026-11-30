@@ -84,6 +84,86 @@ impl Document {
         id
     }
 
+    /// The number of nodes ever created for this document.
+    pub(crate) fn len(&self) -> usize {
+        self.nodes.len()
+    }
+
+    /// Adds a deep copy of the node `id` to the arena, attached nowhere,
+    /// and returns it with the number of bytes of text (names, attribute
+    /// values, character data) the copy holds.
+    ///
+    /// The copy is built with an explicit stack, so any nesting is copied
+    /// without recursion.
+    pub(crate) fn copy(
+        &mut self,
+        id: NodeId,
+    ) -> (NodeId, usize) {
+        let mut bytes = 0;
+        let copy = self.copy_one(id, &mut bytes);
+        let mut stack = vec![copy];
+        while let Some(parent) = stack.pop() {
+            let originals = self.children(parent).to_vec();
+            let copies: Vec<NodeId> = originals
+                .into_iter()
+                .map(|child| self.copy_one(child, &mut bytes))
+                .collect();
+            stack.extend(copies.iter().copied());
+            if let Some(children) = self.children_mut(parent) {
+                *children = copies;
+            }
+        }
+        (copy, bytes)
+    }
+
+    /// Adds a copy of the node `id` that shares its children with `id`, and
+    /// adds the bytes of its text to `bytes`.
+    fn copy_one(
+        &mut self,
+        id: NodeId,
+        bytes: &mut usize,
+    ) -> NodeId {
+        let node = match self.node(id) {
+            Some(Node::Element {
+                qname,
+                attrs,
+                children,
+            }) => {
+                *bytes += qname.len()
+                    + attrs
+                        .iter()
+                        .map(|(name, value)| name.len() + value.len())
+                        .sum::<usize>();
+                Node::Element {
+                    qname: qname.clone(),
+                    attrs: attrs.clone(),
+                    children: children.clone(),
+                }
+            }
+            Some(Node::Text(text)) => {
+                *bytes += text.len();
+                Node::Text(text.clone())
+            }
+            Some(Node::Comment(text)) => {
+                *bytes += text.len();
+                Node::Comment(text.clone())
+            }
+            Some(Node::CData(text)) => {
+                *bytes += text.len();
+                Node::CData(text.clone())
+            }
+            Some(Node::Pi { target, data }) => {
+                *bytes += target.len() + data.len();
+                Node::Pi {
+                    target: target.clone(),
+                    data: data.clone(),
+                }
+            }
+            None => Node::Text(String::new()),
+        };
+        self.create(node)
+    }
+
     /// The children of `parent`; empty unless it is an element.
     pub(crate) fn children(
         &self,

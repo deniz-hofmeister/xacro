@@ -1,19 +1,29 @@
 //! `xacro:property`, and the lazy evaluation of the properties it defines.
 
-use super::{Ctx, ExpandError, MAX_DEPTH, Warning};
+use super::{Ctx, ExpandError, MAX_LAZY_DEPTH, OPERATIONS_PER_LEVEL, Warning};
 use crate::{
     dom::{Node, NodeId},
     expr::{self, Value},
     literal,
-    scope::{Entry, is_valid_name},
+    scope::{Entry, TableId, is_valid_name},
     text,
 };
+use std::rc::Rc;
 
 /// The element name the handler reports in errors.
 const ELEMENT: &str = "xacro:property";
 
 /// The attributes `xacro:property` accepts besides namespace declarations.
 const ATTRIBUTES: [&str; 6] = ["name", "value", "default", "remove", "scope", "lazy_eval"];
+
+/// How a lookup of a property for an expression goes on.
+#[derive(Debug)]
+enum Resolution {
+    /// The value, or `None` when no table defines the property.
+    Done(Option<Value>),
+    /// The lazy text to evaluate in the table that holds it.
+    Evaluate(TableId, Rc<str>),
+}
 
 /// What a property element does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,6 +34,8 @@ enum Action<'a> {
     Value(&'a str),
     /// Define the property with this text unless it is defined.
     Default(&'a str),
+    /// Define the block `**name` as the element's children.
+    Block,
 }
 
 /// Where a property is defined.
@@ -38,8 +50,10 @@ enum Scope {
 }
 
 impl Ctx<'_> {
-    /// Handles the `xacro:property` element `tag`, a child of `parent`, and
-    /// removes it together with the comments directly before it.
+    /// Handles the `xacro:property` element `tag`, which would follow the
+    /// current children of `parent` and is followed by more when
+    /// `has_next`, and drops it after removing the comments directly before
+    /// it.
     ///
     /// The `name` is evaluated; `remove` and `lazy_eval` are evaluated and
     /// read as booleans, an empty one counting as absent; `scope` is
@@ -50,12 +64,14 @@ impl Ctx<'_> {
     /// evaluated at first use, unless `lazy_eval` is false or the scope is
     /// `parent` or `global`, in which case it is evaluated now in the
     /// current table. Storing a name of upstream xacro's globals adds
-    /// [`Warning::RedefinedGlobal`].
+    /// [`Warning::RedefinedGlobal`]. Without `value`, `default` and a true
+    /// `remove`, the element is stored unevaluated as the block `**name` in
+    /// the target table of the scope, for `xacro:insert_block` to expand
+    /// its children.
     ///
     /// # Errors
     ///
-    /// - [`ExpandError::MissingAttribute`] without `name`, or without
-    ///   `value` and `default` when `remove` is not true;
+    /// - [`ExpandError::MissingAttribute`] without `name`;
     ///   [`ExpandError::UnknownAttribute`] for an attribute other than these,
     ///   `scope`, `lazy_eval` and namespace declarations;
     ///   [`ExpandError::InvalidScope`] for a `scope` other than `local`,
@@ -68,7 +84,8 @@ impl Ctx<'_> {
     ///   for a true `remove` with `scope` or a non-empty `lazy_eval`, and for
     ///   a true `lazy_eval` with a `parent` or `global` scope;
     /// - [`ExpandError::UnexpectedContent`] for element, CDATA, processing
-    ///   instruction or non-whitespace text children;
+    ///   instruction or non-whitespace text children of a property with a
+    ///   `value` or `default`;
     /// - [`ExpandError::CannotRemove`] for removing a name the current
     ///   table does not define;
     /// - [`ExpandError::ShadowedGlobal`] for a `default` of one of
@@ -81,6 +98,7 @@ impl Ctx<'_> {
         &mut self,
         parent: NodeId,
         tag: NodeId,
+        has_next: bool,
     ) -> Result<(), ExpandError> {
         let attrs = match self.doc.node(tag) {
             Some(Node::Element { attrs, .. }) => attrs.clone(),
@@ -98,12 +116,7 @@ impl Ctx<'_> {
             second: second.into(),
         };
         let action = match (value, default, remove) {
-            (None, None, false) => {
-                return Err(ExpandError::MissingAttribute {
-                    element: ELEMENT.into(),
-                    attribute: "value".into(),
-                });
-            }
+            (None, None, false) => Action::Block,
             (Some(_), Some(_), _) => return Err(conflict("value", "default")),
             (Some(_), None, true) => return Err(conflict("value", "remove")),
             (None, Some(_), true) => return Err(conflict("default", "remove")),
@@ -122,7 +135,7 @@ impl Ctx<'_> {
                 return Err(conflict("remove", "lazy_eval"));
             }
         }
-        if self.has_content(tag) {
+        if action != Action::Block && self.has_content(tag) {
             return Err(ExpandError::UnexpectedContent {
                 element: ELEMENT.into(),
             });
@@ -133,10 +146,7 @@ impl Ctx<'_> {
         }
 
         self.marker
-            .remove_previous_comments(&mut self.doc, parent, tag);
-        if let Some(children) = self.doc.children_mut(parent) {
-            children.retain(|&child| child != tag);
-        }
+            .remove_previous_comments(&mut self.doc, parent, has_next);
 
         let text = match action {
             Action::Remove => {
@@ -147,6 +157,12 @@ impl Ctx<'_> {
                 };
             }
             Action::Value(text) => text,
+            Action::Block => {
+                let target = self.target(&name, scope)?;
+                self.symbols
+                    .set(target, &format!("**{name}"), Entry::PropertyBlock(tag));
+                return Ok(());
+            }
             Action::Default(text) => {
                 if expr::is_upstream_global(&name) {
                     return Err(ExpandError::ShadowedGlobal { name });
@@ -175,15 +191,7 @@ impl Ctx<'_> {
         scope: Scope,
         lazy: bool,
     ) -> Result<(), ExpandError> {
-        let current = self.symbols.current();
-        let target = match scope {
-            Scope::Local => current,
-            Scope::Parent => self
-                .symbols
-                .parent(current)
-                .ok_or_else(|| ExpandError::NoParentScope { name: name.into() })?,
-            Scope::Global => self.symbols.top(current),
-        };
+        let target = self.target(name, scope)?;
         let entry = if lazy && scope == Scope::Local {
             match literal::coerce(text).map_err(|error| (error, text))? {
                 Value::Str(text) => Entry::Lazy(text),
@@ -194,10 +202,33 @@ impl Ctx<'_> {
             Entry::Value(literal::coerce_value(value).map_err(|error| (error, text))?)
         };
         if expr::is_upstream_global(name) {
-            self.warn(Warning::RedefinedGlobal { name: name.into() });
+            self.warn(Warning::RedefinedGlobal { name: name.into() })?;
         }
         self.symbols.set(target, name, entry);
         Ok(())
+    }
+
+    /// The table `scope` names for the property `name`: the current one,
+    /// its parent, or the outermost one.
+    ///
+    /// # Errors
+    ///
+    /// [`ExpandError::NoParentScope`] for the parent scope of the top-level
+    /// table.
+    fn target(
+        &self,
+        name: &str,
+        scope: Scope,
+    ) -> Result<TableId, ExpandError> {
+        let current = self.symbols.current();
+        match scope {
+            Scope::Local => Ok(current),
+            Scope::Parent => self
+                .symbols
+                .parent(current)
+                .ok_or_else(|| ExpandError::NoParentScope { name: name.into() }),
+            Scope::Global => Ok(self.symbols.top(current)),
+        }
     }
 
     /// The property name `raw` evaluates to.
@@ -266,49 +297,110 @@ impl Ctx<'_> {
     ///
     /// Lazy text is evaluated in the table that holds it, a string result
     /// is coerced, and the value replaces the text there. The evaluation
-    /// counts one level against [`MAX_DEPTH`] plus `nesting`, the number of
-    /// operations enclosing `name` in the expression that reads it, for as
-    /// long as it runs.
+    /// counts one level against [`MAX_LAZY_DEPTH`] for as long as it runs,
+    /// and each of the `nesting` operations enclosing `name` in the
+    /// expression that reads it counts one [`OPERATIONS_PER_LEVEL`]-th of a
+    /// level more.
     ///
     /// # Errors
     ///
     /// - [`ExpandError::CircularProperty`] when the evaluation needs the
     ///   property itself, its chain naming the properties being resolved,
     ///   outermost first, and the repeated name last;
-    /// - [`ExpandError::RecursionLimit`] carrying [`MAX_DEPTH`] when the
+    /// - [`ExpandError::RecursionLimit`] carrying [`MAX_LAZY_DEPTH`] when the
     ///   levels of the evaluations in progress would exceed it;
     /// - the errors of evaluating and coercing the text.
-    pub(crate) fn resolve(
+    pub(super) fn resolve_property(
         &mut self,
         name: &str,
         nesting: usize,
     ) -> Result<Option<Value>, ExpandError> {
+        // A lazy chain nests this once per level, so the work before and
+        // after the evaluation lives in functions of its own.
+        match self.begin_resolution(name, nesting) {
+            Ok(Resolution::Done(value)) => Ok(value),
+            Ok(Resolution::Evaluate(owner, text)) => self.evaluate_lazy(name, nesting, owner, text),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Evaluates the lazy `text` of `name` in `owner`, the table holding
+    /// it, for [`resolve_property`](Self::resolve_property).
+    ///
+    /// # Errors
+    ///
+    /// Those of [`finish_resolution`](Self::finish_resolution).
+    fn evaluate_lazy(
+        &mut self,
+        name: &str,
+        nesting: usize,
+        owner: TableId,
+        text: Rc<str>,
+    ) -> Result<Option<Value>, ExpandError> {
+        let caller = self.symbols.set_current(owner);
+        let result = text::eval_text(self, &text);
+        self.symbols.set_current(caller);
+        self.lazy_depth -= OPERATIONS_PER_LEVEL + nesting;
+        self.finish_resolution(name, owner, text, result)
+    }
+
+    /// Looks `name` up for [`resolve_property`](Self::resolve_property):
+    /// its value, or its lazy text and owning table, marked as being
+    /// resolved with its levels counted.
+    ///
+    /// # Errors
+    ///
+    /// [`ExpandError::CircularProperty`] and [`ExpandError::RecursionLimit`]
+    /// as [`resolve_property`](Self::resolve_property) describes them.
+    fn begin_resolution(
+        &mut self,
+        name: &str,
+        nesting: usize,
+    ) -> Result<Resolution, ExpandError> {
         let Some(owner) = self.symbols.owner(name) else {
-            return Ok(None);
+            return Ok(Resolution::Done(None));
         };
         let text = match self.symbols.get(owner, name) {
-            Some(Entry::Value(value)) => return Ok(Some(value.clone())),
+            Some(Entry::Value(value)) => return Ok(Resolution::Done(Some(value.clone()))),
             Some(Entry::Resolving) => {
                 return Err(ExpandError::CircularProperty {
                     chain: vec![name.into()],
                 });
             }
             Some(Entry::Lazy(text)) => text.clone(),
-            None => return Ok(None),
+            Some(Entry::Block(_) | Entry::PropertyBlock(_)) | None => {
+                return Ok(Resolution::Done(None));
+            }
         };
-        let levels = nesting + 1;
-        if self.depth + levels > MAX_DEPTH {
-            return Err(ExpandError::RecursionLimit { limit: MAX_DEPTH });
+        let units = OPERATIONS_PER_LEVEL + nesting;
+        if self.lazy_depth + units > MAX_LAZY_DEPTH * OPERATIONS_PER_LEVEL {
+            return Err(ExpandError::RecursionLimit {
+                limit: MAX_LAZY_DEPTH,
+            });
         }
         self.symbols.set(owner, name, Entry::Resolving);
-        self.depth += levels;
-        let caller = self.symbols.set_current(owner);
-        let result = text::eval_text(self, &text).and_then(|value| {
+        self.lazy_depth += units;
+        Ok(Resolution::Evaluate(owner, text))
+    }
+
+    /// Stores the coerced `result` of evaluating the lazy `text` of `name`
+    /// in `owner` and returns it, or restores the text and passes the error
+    /// on, prepending `name` to the chain of a cycle.
+    ///
+    /// # Errors
+    ///
+    /// The error of `result`, and those of coercing its value.
+    fn finish_resolution(
+        &mut self,
+        name: &str,
+        owner: TableId,
+        text: Rc<str>,
+        result: Result<Value, ExpandError>,
+    ) -> Result<Option<Value>, ExpandError> {
+        let coerced = result.and_then(|value| {
             literal::coerce_value(value).map_err(|error| ExpandError::from((error, &*text)))
         });
-        self.symbols.set_current(caller);
-        self.depth -= levels;
-        match result {
+        match coerced {
             Ok(value) => {
                 self.symbols.set(owner, name, Entry::Value(value.clone()));
                 Ok(Some(value))

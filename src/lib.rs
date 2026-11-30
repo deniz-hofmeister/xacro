@@ -7,9 +7,11 @@
 //! `$(cwd)` are substituted, and `${…}` expressions over numbers, strings,
 //! bools and `None` are evaluated with Python's semantics (bools are written
 //! `true` / `false`, floats as Python's `repr`). `xacro:property` defines
-//! properties, evaluated lazily, that expressions read, and `xacro:if` /
-//! `xacro:unless` keep or drop their content, while every other `xacro:`
-//! element is still an undefined macro.
+//! properties, evaluated lazily, that expressions read; `xacro:if` /
+//! `xacro:unless` keep or drop their content; `xacro:macro` defines macros
+//! that `<xacro:NAME>` and `xacro:call` expand, with parameters, defaults
+//! and blocks for `xacro:insert_block`. `xacro:include`, `xacro:arg`,
+//! `xacro:element` and `xacro:attribute` are still undefined macros.
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 #![warn(missing_debug_implementations)]
@@ -29,6 +31,7 @@ mod engine;
 mod expr;
 mod literal;
 mod options;
+mod params;
 mod path;
 mod scope;
 mod subst;

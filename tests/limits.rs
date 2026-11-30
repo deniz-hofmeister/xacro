@@ -1,6 +1,7 @@
-//! Size and nesting limits, each reached exactly and exceeded on a thread
-//! with a 2 MiB stack, the smallest common default, so a limit that is too
-//! high for the stack shows up as an overflow here.
+//! Size and nesting limits, on a thread with a 2 MiB stack, the smallest
+//! common default, so a limit that is too high for the stack shows up as an
+//! overflow here. Each nesting limit is reached exactly and exceeded; the
+//! node and produced-text budgets are approached and exceeded.
 
 use std::thread;
 use xacro::{ExpandError, Expansion, XacroError, XacroOptions, process_str};
@@ -138,14 +139,20 @@ fn long_operator_and_attribute_chains_are_an_error() {
         );
     }
 }
+
+/// `body` inside a root element that declares the xacro namespace.
+fn xacro(body: &str) -> String {
+    format!("<a xmlns:xacro=\"urn:x\">{body}</a>")
+}
+
 /// `${name}`.
 fn plain(name: &str) -> String {
     format!("${{{name}}}")
 }
 
 /// `${+…+name}`: `name` under 63 unary operators, one fewer than an
-/// expression may nest, so that resolving it counts `MAX_DEPTH` (64)
-/// levels.
+/// expression may nest, so that resolving it counts 67 quarters of the 160
+/// levels lazy resolutions may take.
 fn under_operators(name: &str) -> String {
     format!("${{{}{name}}}", "+".repeat(63))
 }
@@ -155,15 +162,18 @@ fn through_arg(name: &str) -> String {
     format!("$(arg ${{{name}}})")
 }
 
+/// `${name + 1}`, which resolves `name` under one operation.
+fn plus_one(name: &str) -> String {
+    format!("${{{name} + 1}}")
+}
+
 /// Properties `p0` to `p{length}`, the first holding `innermost` and each
-/// other one `link` of the one before it, and `link` of `p{length}` inside
-/// `nesting` elements. Each lazy resolution counts one level plus one per
-/// operator `link` puts around the name.
-fn lazy_chain(
+/// other one `link` of the one before it. Each lazy resolution counts one
+/// level plus one per operator `link` puts around the name.
+fn lazy_properties(
     length: usize,
     link: fn(&str) -> String,
     innermost: &str,
-    nesting: usize,
 ) -> String {
     let properties: String = (1..=length)
         .map(|i| {
@@ -171,49 +181,263 @@ fn lazy_chain(
             format!("<xacro:property name=\"p{i}\" value=\"{value}\"/>")
         })
         .collect();
-    format!(
-        "<a xmlns:xacro=\"urn:x\"><xacro:property name=\"p0\" value=\"{innermost}\"/>{properties}{}{}{}</a>",
+    format!("<xacro:property name=\"p0\" value=\"{innermost}\"/>{properties}")
+}
+
+/// [`lazy_properties`] and `link` of `p{length}` inside `nesting`
+/// elements.
+fn lazy_chain(
+    length: usize,
+    link: fn(&str) -> String,
+    innermost: &str,
+    nesting: usize,
+) -> String {
+    xacro(&format!(
+        "{}{}{}{}",
+        lazy_properties(length, link, innermost),
         "<b>".repeat(nesting),
         link(&format!("p{length}")),
         "</b>".repeat(nesting)
-    )
+    ))
 }
 
 #[test]
 fn a_lazy_chain_at_the_limit_resolves_even_in_the_deepest_element() {
-    let expansion = expand_small_stack(lazy_chain(64, plain, "7", 0)).unwrap();
+    let expansion = expand_small_stack(lazy_chain(160, plain, "7", 0)).unwrap();
     assert!(expansion.xml().contains("<a>7</a>"));
-    let expansion = expand_small_stack(lazy_chain(64, plain, "7", 255)).unwrap();
-    assert!(expansion.xml().contains(">7</b>"));
-}
-
-#[test]
-fn the_costliest_lazy_chain_at_the_limit_resolves() {
-    let mut options = XacroOptions::without_environment();
-    options.insert_arg("7", "7");
-    let source = lazy_chain(63, through_arg, &under_operators("7"), 255);
-    let expansion = expand_small_stack_with(source, options).unwrap();
+    let expansion = expand_small_stack(lazy_chain(160, plain, "7", 255)).unwrap();
     assert!(expansion.xml().contains(">7</b>"));
 }
 
 #[test]
 fn lazy_resolutions_count_the_operators_enclosing_them() {
-    let expansion = expand_small_stack(lazy_chain(1, under_operators, "7", 255)).unwrap();
+    let expansion = expand_small_stack(lazy_chain(9, under_operators, "7", 255)).unwrap();
     assert!(expansion.xml().contains(">7</b>"));
-    let err = expand_small_stack(lazy_chain(2, under_operators, "7", 0)).unwrap_err();
+    let err = expand_small_stack(lazy_chain(10, under_operators, "7", 0)).unwrap_err();
     assert!(
-        matches!(err.error, ExpandError::RecursionLimit { limit: 64, .. }),
+        matches!(err.error, ExpandError::RecursionLimit { limit: 160, .. }),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn a_chain_of_links_with_one_operation_each_resolves_to_the_limit() {
+    // Each link counts a level and a quarter: 128 of them take 160 levels.
+    let expansion = expand_small_stack(lazy_chain(128, plus_one, "0", 255)).unwrap();
+    assert!(expansion.xml().contains(">129</b>"));
+    let err = expand_small_stack(lazy_chain(129, plus_one, "0", 0)).unwrap_err();
+    assert!(
+        matches!(err.error, ExpandError::RecursionLimit { limit: 160, .. }),
         "{err:?}"
     );
 }
 
 #[test]
 fn a_lazy_chain_beyond_the_limit_is_an_error() {
-    for length in [65, 10_000] {
+    for length in [161, 10_000] {
         let err = expand_small_stack(lazy_chain(length, plain, "7", 0)).unwrap_err();
         assert!(
-            matches!(err.error, ExpandError::RecursionLimit { limit: 64, .. }),
+            matches!(err.error, ExpandError::RecursionLimit { limit: 160, .. }),
             "{length}: {err:?}"
         );
     }
+}
+
+/// Property blocks `b0` to `b{count - 1}`, each inserting the next, the
+/// last holding `content`, and the insertion of `b0`: `count` levels of
+/// content below the root's.
+fn nested_blocks(
+    count: usize,
+    content: &str,
+) -> String {
+    (0..count)
+        .map(|i| {
+            let inner = if i + 1 == count {
+                content.to_owned()
+            } else {
+                format!("<xacro:insert_block name=\"b{}\"/>", i + 1)
+            };
+            format!("<xacro:property name=\"b{i}\">{inner}</xacro:property>")
+        })
+        .chain(std::iter::once("<xacro:insert_block name=\"b0\"/>".into()))
+        .collect()
+}
+
+#[test]
+fn the_costliest_lazy_chain_at_the_limit_resolves_in_the_deepest_content() {
+    // 160 resolutions, each through a substitution in joined text, the
+    // innermost ending in the deepest expression, at the deepest content.
+    let mut options = XacroOptions::without_environment();
+    options.insert_arg("7", "7");
+    let properties = lazy_properties(159, through_arg, &under_operators("7"));
+    let source = xacro(&format!(
+        "{properties}{}",
+        nested_blocks(511, "a$(arg ${p159})")
+    ));
+    let expansion = expand_small_stack_with(source, options).unwrap();
+    assert!(expansion.xml().contains("<a>a7</a>"));
+}
+
+/// Macros `m0` to `m{count - 1}`, each calling the next, the last holding
+/// the text `b`, and a call of `m0`: `count` levels of content below the
+/// root's.
+fn macro_chain(count: usize) -> String {
+    let macros: String = (0..count)
+        .map(|i| {
+            let body = if i + 1 == count {
+                "b".to_owned()
+            } else {
+                format!("<xacro:m{}/>", i + 1)
+            };
+            format!("<xacro:macro name=\"m{i}\">{body}</xacro:macro>")
+        })
+        .collect();
+    xacro(&format!("{macros}<xacro:m0/>"))
+}
+
+#[test]
+fn macro_calls_nested_to_the_limit_expand() {
+    let expansion = expand_small_stack(macro_chain(511)).unwrap();
+    assert!(expansion.xml().contains("<a>b</a>"));
+}
+
+#[test]
+fn macro_calls_nested_beyond_the_limit_are_an_error() {
+    let err = expand_small_stack(macro_chain(512)).unwrap_err();
+    assert!(
+        matches!(err.error, ExpandError::RecursionLimit { limit: 512, .. }),
+        "{err:?}"
+    );
+    assert_eq!(err.location.macros.len(), 511);
+}
+
+#[test]
+fn a_self_recursive_macro_or_block_is_an_error() {
+    for body in [
+        r#"<xacro:macro name="m"><b><xacro:m/></b></xacro:macro><xacro:m/>"#,
+        r#"<xacro:macro name="m" params="n"><xacro:if value="${n > 0}"><xacro:m n="${n - 1}"/></xacro:if></xacro:macro><xacro:m n="1000"/>"#,
+        r#"<xacro:property name="b"><xacro:insert_block name="b"/></xacro:property><xacro:insert_block name="b"/>"#,
+    ] {
+        let err = expand_small_stack(xacro(body)).unwrap_err();
+        assert!(
+            matches!(err.error, ExpandError::RecursionLimit { limit: 512, .. }),
+            "{body}: {err:?}"
+        );
+    }
+}
+
+#[test]
+fn a_recursive_macro_counts_its_conditionals_and_elements() {
+    // Each recursion takes three levels: the body, the kept conditional and
+    // the element; 170 of them, the root's and the last body's take 512.
+    let body = |n: usize| {
+        xacro(&format!(
+            r#"<xacro:macro name="m" params="n"><xacro:if value="${{n > 0}}"><l><xacro:m n="${{n - 1}}"/></l></xacro:if></xacro:macro><xacro:m n="{n}"/>"#
+        ))
+    };
+    let expansion = expand_small_stack(body(170)).unwrap();
+    assert_eq!(expansion.xml().matches("<l").count(), 170);
+    let err = expand_small_stack(body(171)).unwrap_err();
+    assert!(
+        matches!(err.error, ExpandError::RecursionLimit { limit: 512, .. }),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn an_exponential_macro_fan_out_is_an_error() {
+    let macros: String = (0..25)
+        .map(|i| {
+            format!(
+                "<xacro:macro name=\"m{i}\"><xacro:m{next}/><xacro:m{next}/></xacro:macro>",
+                next = i + 1
+            )
+        })
+        .collect();
+    let source = xacro(&format!(
+        "{macros}<xacro:macro name=\"m25\"><b/></xacro:macro><xacro:m0/>"
+    ));
+    let err = expand_small_stack(source).unwrap_err();
+    assert!(
+        matches!(
+            err.error,
+            ExpandError::SizeLimit {
+                limit: 4_194_304,
+                ..
+            }
+        ),
+        "{err:?}"
+    );
+}
+
+/// `count` evaluations of a string 16 bytes short of 16 MiB, each
+/// replacing the last: 16 of them and the root's namespace declaration
+/// produce 251 bytes less than the 256 MiB budget.
+fn produced_strings(count: usize) -> String {
+    let first = r#"<xacro:property name="s" value="${'a' * 16777200}" lazy_eval="false"/>"#;
+    let again = r#"<xacro:property name="s" value="${s * 1}" lazy_eval="false"/>"#;
+    xacro(&format!("{first}{}", again.repeat(count - 1)))
+}
+
+#[test]
+fn text_produced_up_to_the_budget_expands() {
+    expand_small_stack(produced_strings(16)).unwrap();
+}
+
+#[test]
+fn text_produced_beyond_the_budget_is_an_error() {
+    let err = expand_small_stack(produced_strings(17)).unwrap_err();
+    assert!(
+        matches!(err.error, ExpandError::SizeLimit { limit, .. } if limit == 256 << 20),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn many_sibling_properties_and_conditionals_expand() {
+    // A smoke test, not a proof of linear cost: comment removal looks only
+    // at the siblings it removes or steps over, so this takes well under a
+    // second, where rescanning the siblings for each tag took minutes in a
+    // debug build. A time bound would make the test depend on the machine.
+    let body: String = (0..100_000)
+        .map(|i| {
+            format!(
+                "<!-- {i} -->\n<xacro:property name=\"p\" value=\"{i}\"/><!-- c -->\n<xacro:if value=\"1\"><c/></xacro:if>"
+            )
+        })
+        .collect();
+    let expansion = expand_small_stack(xacro(&format!("{body}${{p}}"))).unwrap();
+    assert_eq!(expansion.xml().matches("<c/>").count(), 100_000);
+    assert!(expansion.xml().contains("99999"));
+}
+
+#[test]
+fn diagnostics_count_against_the_text_budget() {
+    // `w` warns for each of its 32 parameters, which are named like upstream
+    // globals, at each of its 512 calls, 490 calls deep: each warning's
+    // location holds the 490 calls, about 400 MiB in all.
+    let params = "gamma gcd hypot inf isclose isfinite isinf isnan isqrt lcm ldexp lgamma log log10 log1p log2 modf nan nextafter perm pi pow prod radians remainder sin sinh sqrt sumprod tan tanh tau"
+        .split(' ')
+        .map(|name| format!("{name}:=1"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let macros: String = (0..490)
+        .map(|i| {
+            let call = if i + 1 == 490 {
+                "<xacro:w/>".to_owned()
+            } else {
+                format!("<xacro:m{}/>", i + 1)
+            };
+            let calls = if i >= 481 { call.repeat(2) } else { call };
+            format!("<xacro:macro name=\"m{i}\">{calls}</xacro:macro>")
+        })
+        .collect();
+    let source = xacro(&format!(
+        "<xacro:macro name=\"w\" params=\"{params}\"/>{macros}<xacro:m0/>"
+    ));
+    let err = expand_small_stack(source).unwrap_err();
+    assert!(
+        matches!(err.error, ExpandError::SizeLimit { limit, .. } if limit == 256 << 20),
+        "{err:?}"
+    );
 }

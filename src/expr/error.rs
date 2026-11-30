@@ -70,7 +70,8 @@ pub(crate) enum ExprError {
         value: String,
     },
     /// Resolving a name failed, as when the text of a lazily evaluated
-    /// property does not evaluate; the error is passed on unchanged.
+    /// property does not evaluate, or accounting for a produced string
+    /// failed; the error is passed on unchanged.
     Resolve(Box<ExpandError>),
 }
 

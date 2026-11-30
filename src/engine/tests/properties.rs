@@ -312,20 +312,6 @@ fn missing_and_unknown_attributes_are_errors() {
             attribute: "name".into(),
         }
     );
-    assert_eq!(
-        fails(r#"<xacro:property name="p"/>"#),
-        ExpandError::MissingAttribute {
-            element: "xacro:property".into(),
-            attribute: "value".into(),
-        }
-    );
-    assert_eq!(
-        fails(r#"<xacro:property name="p" remove="0"/>"#),
-        ExpandError::MissingAttribute {
-            element: "xacro:property".into(),
-            attribute: "value".into(),
-        }
-    );
     for attribute in ["foo", "xacro:name", "params"] {
         assert_eq!(
             fails(&format!(
@@ -488,60 +474,48 @@ fn comments_directly_before_a_property_are_removed() {
 
 #[test]
 fn the_marker_stops_later_removals() {
-    let mut doc = parse(b"<a><b/><x/><y/></a>", Declared::Utf8Only).unwrap();
+    let mut doc = parse(b"<a><b/></a>", Declared::Utf8Only).unwrap();
     let root = doc.root();
-    let [b, x, y] = doc.children(root).try_into().unwrap();
     let mut marker = Marker::new(&mut doc);
-    marker.remove_previous_comments(&mut doc, root, x);
-    assert_eq!(doc.children(root).len(), 4);
-    assert_eq!(doc.children(root)[..2], [b, x]);
-    assert_eq!(doc.children(root)[3], y);
-    // A comment now in place of `x` sits before the marker, which stops the
-    // removal of the comments before `y`.
+    assert!(marker.remove_previous_comments(&mut doc, root, true));
+    assert_eq!(doc.children(root).len(), 2);
+    assert!(marker.is_last_of(&doc, root));
+    // A comment taking the removed tag's place sits before the marker,
+    // which stops the removal of the comments before the next tag.
     let kept = doc.create(Node::Comment(" kept ".into()));
-    for child in doc.children_mut(root).unwrap() {
-        if *child == x {
-            *child = kept;
-        }
-    }
-    marker.remove_previous_comments(&mut doc, root, y);
-    assert_eq!(doc.children(root).len(), 4);
+    doc.children_mut(root).unwrap().insert(1, kept);
+    assert!(marker.remove_previous_comments(&mut doc, root, true));
+    assert_eq!(doc.children(root).len(), 3);
     assert_eq!(doc.children(root)[1], kept);
     assert_eq!(
         write(&doc),
-        "<?xml version=\"1.0\" ?>\n<a>\n  <b/>\n  <!-- kept -->\n  <y/>\n</a>\n"
+        "<?xml version=\"1.0\" ?>\n<a>\n  <b/>\n  <!-- kept -->\n</a>\n"
     );
 }
 
 #[test]
-fn the_marker_is_placed_only_where_the_walk_stops() {
-    for (source, placed) in [
-        (&b"<a><x/><y/></a>"[..], false),
-        (b"<a><!--c--><x/><y/></a>", false),
-        (b"<a> <x/><y/></a>", true),
-        (b"<a><b/><!--c--><x/><y/></a>", true),
+fn the_marker_is_placed_only_where_the_walk_stops_and_a_sibling_follows() {
+    for (source, stops) in [
+        (&b"<a></a>"[..], false),
+        (b"<a><!--c--></a>", false),
+        (b"<a> </a>", true),
+        (b"<a><b/><!--c--></a>", true),
+        (b"<a><b/>\n<!--c--> <!--d-->\n</a>", true),
     ] {
-        let mut doc = parse(source, Declared::Utf8Only).unwrap();
-        let root = doc.root();
-        let [.., x, y] = doc.children(root)[..] else {
-            panic!("too few children");
-        };
-        let mut marker = Marker::new(&mut doc);
-        marker.remove_previous_comments(&mut doc, root, x);
-        let children = doc.children(root);
-        let at = children.iter().position(|&child| child == x).unwrap();
-        assert_eq!(
-            children.len() - at,
-            if placed { 3 } else { 2 },
-            "{source:?}"
-        );
-        assert_eq!(children.last(), Some(&y));
-        assert!(
-            children
-                .iter()
-                .all(|&child| !matches!(doc.node(child), Some(Node::Comment(_)))),
-            "{source:?}"
-        );
+        for has_next in [false, true] {
+            let mut doc = parse(source, Declared::Utf8Only).unwrap();
+            let root = doc.root();
+            let mut marker = Marker::new(&mut doc);
+            let placed = marker.remove_previous_comments(&mut doc, root, has_next);
+            assert_eq!(placed, stops && has_next, "{source:?}");
+            assert_eq!(marker.is_last_of(&doc, root), placed, "{source:?}");
+            assert!(
+                doc.children(root)
+                    .iter()
+                    .all(|&child| !matches!(doc.node(child), Some(Node::Comment(_)))),
+                "{source:?}"
+            );
+        }
     }
 }
 
