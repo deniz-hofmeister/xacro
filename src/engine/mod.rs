@@ -1,6 +1,7 @@
 //! The single in-order pass that expands a document.
 
 mod comments;
+mod conditional;
 mod diagnostic;
 mod error;
 mod property;
@@ -207,7 +208,9 @@ impl<'o> Ctx<'o> {
     /// A `xacro:` attribute is an error, except `xacro:targetNamespace` on an
     /// element other than the root, which is dropped. Every other attribute
     /// value is evaluated, and `xmlns:xacro` is removed afterwards. A child
-    /// `xacro:property` defines a property and is removed; any other child
+    /// `xacro:property` defines a property and is removed; a child
+    /// `xacro:if` or `xacro:unless` is replaced by its expanded children or
+    /// removed, as its condition decides; any other child
     /// element whose name has the `xacro:` prefix names a macro, of which
     /// none is defined; any other child element is evaluated recursively,
     /// and text children are evaluated. The children are those `id` has
@@ -252,6 +255,9 @@ impl<'o> Ctx<'o> {
                 Some(Node::Element { qname, .. }) => {
                     if qname == "xacro:property" {
                         self.property(id, child)?;
+                    } else if qname == "xacro:if" || qname == "xacro:unless" {
+                        let element = qname.clone();
+                        self.conditional(id, child, &element)?;
                     } else if let Some(name) = qname.strip_prefix("xacro:") {
                         return Err(ExpandError::UndefinedMacro { name: name.into() });
                     } else {

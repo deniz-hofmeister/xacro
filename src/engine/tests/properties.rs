@@ -350,7 +350,7 @@ fn remove_and_lazy_eval_must_be_booleans() {
         ("yes", "yes"),
         ("1.0", "1.0"),
         ("${1.0}", "1.0"),
-        ("${None}", "NoneType"),
+        ("${None}", "None"),
     ] {
         assert_eq!(
             fails(&format!(

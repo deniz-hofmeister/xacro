@@ -73,6 +73,18 @@ impl Marker {
         }
     }
 
+    /// Records that the children of `from`, the marker among them if it is
+    /// placed there, now belong to `to`.
+    pub(crate) fn moved(
+        &mut self,
+        from: NodeId,
+        to: NodeId,
+    ) {
+        if self.parent == Some(from) {
+            self.parent = Some(to);
+        }
+    }
+
     /// Moves the marker from wherever it is to directly before `next`, a
     /// child of `parent`.
     fn place_before(

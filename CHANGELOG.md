@@ -10,9 +10,9 @@ Releases up to and including 0.1.3 predate this file.
 
 The processing core is being rewritten: expansion is a single in-order pass
 over the crate's own XML document model. Every `xacro:` element other than
-`xacro:property` is still reported as an undefined macro, and every name in
-a `${…}` expression that no property defines as undefined or unsupported,
-until its feature lands.
+`xacro:property`, `xacro:if` and `xacro:unless` is still reported as an
+undefined macro, and every name in a `${…}` expression that no property
+defines as undefined or unsupported, until its feature lands.
 
 ### Breaking
 
@@ -53,6 +53,12 @@ until its feature lands.
   a finite 64-bit value (`nan`, `inf`, `1e400`, ints beyond `i64`).
 - **Silent:** a property `remove` deletes the property from the current scope
   only, where upstream xacro deletes it from every enclosing scope too.
+- A `xacro:if` or `xacro:unless` condition that is a float (`${x-0.3}`,
+  `${0.0}`) or `None` is an error, where upstream xacro reads it by its
+  truthiness, so rounding noise can flip a float condition; so is an int
+  condition with a leading zero (`01`), and an attribute other than `value`,
+  a namespace declaration (`xmlns:p`) included: the kept content replaces
+  the element, so its declarations would be lost.
 
 ### Added
 
@@ -67,6 +73,10 @@ until its feature lands.
   `Warning::RedefinedGlobal` reports a property named like one of upstream
   xacro's globals. Comments directly before a property are removed, as
   upstream does.
+- `xacro:if` and `xacro:unless`. The condition is evaluated once; a kept
+  branch is expanded in the enclosing scope and replaces the element, and a
+  dropped branch is removed without anything inside it being evaluated.
+  Comments directly before a conditional are removed, as upstream does.
 - `${…}` expressions over `None`, bools, 64-bit ints, finite floats and
   strings, with Python's semantics: true division, floor division and
   modulo, right-associative `**`, chained comparisons, `in` on strings,

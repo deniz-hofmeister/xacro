@@ -2,8 +2,8 @@
 //!
 //! Dropped by maintainer ruling R9: `test_float_if_statement` (`test_xacro.py:759-771`)
 //! expects a float condition to select by truthiness; this crate rejects a float condition
-//! with an error instead, which a crate test of the conditional processor added in milestone
-//! 06 (`engine::tests::conditional`) will assert.
+//! with an error instead, which the crate test
+//! `engine::tests::conditional::float_condition_is_an_error` asserts.
 use crate::common::{assert_matches, xacro, xacro_err};
 use xacro::ExpandError;
 

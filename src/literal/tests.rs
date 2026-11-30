@@ -217,7 +217,7 @@ fn bool_and_int_conditions_are_their_truth_and_others_are_not_boolean() {
     assert_eq!(
         boolean(&Value::None),
         Err(ExprError::NotBoolean {
-            value: "NoneType".into()
+            value: "None".into()
         })
     );
 }

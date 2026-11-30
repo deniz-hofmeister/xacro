@@ -7,8 +7,9 @@
 //! `$(cwd)` are substituted, and `${…}` expressions over numbers, strings,
 //! bools and `None` are evaluated with Python's semantics (bools are written
 //! `true` / `false`, floats as Python's `repr`). `xacro:property` defines
-//! properties, evaluated lazily, that expressions read, while every other
-//! `xacro:` element is still an undefined macro.
+//! properties, evaluated lazily, that expressions read, and `xacro:if` /
+//! `xacro:unless` keep or drop their content, while every other `xacro:`
+//! element is still an undefined macro.
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 #![warn(missing_debug_implementations)]

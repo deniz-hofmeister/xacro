@@ -89,7 +89,7 @@ fn target_namespace_on_the_root_is_not_supported_yet() {
 
 #[test]
 fn every_other_xacro_element_is_an_undefined_macro_named_without_prefix() {
-    for tag in ["macro", "if", "include", "arg", "foo"] {
+    for tag in ["macro", "include", "arg", "foo"] {
         assert_eq!(
             error(&format!(
                 r#"<a xmlns:xacro="urn:x"><b><xacro:{tag}/></b></a>"#
@@ -219,4 +219,5 @@ fn argument_use_is_tracked_per_expansion() {
     assert_eq!(unread.diagnostics().len(), 1);
 }
 
+mod conditional;
 mod properties;

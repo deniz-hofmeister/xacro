@@ -100,8 +100,11 @@ pub(crate) fn boolean(value: &Value) -> Result<bool, ExprError> {
                 }
             }
         },
-        Value::None | Value::Float(_) => Err(ExprError::NotBoolean {
-            value: crate::expr::text(value).unwrap_or_else(|_| value.type_name().into()),
+        Value::None => Err(ExprError::NotBoolean {
+            value: "None".into(),
+        }),
+        Value::Float(_) => Err(ExprError::NotBoolean {
+            value: crate::expr::text(value)?,
         }),
     }
 }

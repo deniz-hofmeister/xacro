@@ -37,6 +37,8 @@ Where a landed milestone deviates from the text below, the code and this list wi
 - **05** §2.8.5: the marker is placed only when the walk stops at a sibling, or at the start of the children right after stepping over a text node; when `tag` is the first child, or the comments removed reach the first child, it is not placed (upstream's loop ends without placing it). Placing it there would turn `<c><xacro:property …/>${y}</c>` into multi-line text.
 - **05** §2.11 rule 3: the ASCII whitespace stripped also includes `\x1c`–`\x1f`, which Python's `int()`/`float()` strip as whitespace. Rule 4's leading-zero error is a precaution, not Python's literal grammar: Python literals accept `00`, `00.5` and `01e3`; only a nonzero int such as `007` reads differently in `int()` (7) and a literal (syntax error).
 - **05** A true `remove` with `scope` (any value) or a non-empty `lazy_eval` is `ConflictingPropertyAttributes`: upstream ignores both on a removal.
+- **06** W1: `xmlns:*` is not exempt on `xacro:if`/`xacro:unless`; it is `UnknownAttribute`. The kept children replace the element, so a declaration on it would be lost and a child using its prefix written unbound (upstream does, UNVERIFIED: read from `X:49-68`, not executed). Lifting it to the parent (as M24/I11) would need the `NamespaceConflict` handling of 07/10. Corpus 0 of 860 sites. Flagged for the maintainer at merge.
+- **06** Open: comment removal and the marker rescan the parent's children for every property and conditional, so n such siblings cost O(n²) (100000 sibling conditionals: 7.8 s in a release build). Real documents have hundreds at most; to be bounded or removed with the node budget.
 
 ## Citation keys
 
