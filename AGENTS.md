@@ -130,8 +130,9 @@ build, tests, clippy, formatting, and rustdoc including docs.rs settings. It
 prints `GATE PASSED` only after all checks finish. Never weaken or bypass it.
 
 CI runs the same script. Change the gate in the script, not in the workflow.
-CI additionally checks stable clippy, native x86_64/ARM64 tests, `cargo audit`,
-and published-API compatibility. Stable clippy is the arbiter when it differs
+CI additionally checks stable clippy, native x86_64/ARM64 tests, the MSRV
+(`cargo check --all-targets` on 1.85), `cargo audit`, and published-API
+compatibility. Stable clippy is the arbiter when it differs
 from nightly, so a green local gate makes green CI likely, not guaranteed;
 reproduce with `rustup run stable cargo clippy --all-targets`.
 

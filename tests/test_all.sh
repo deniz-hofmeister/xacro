@@ -4,7 +4,8 @@
 # The gate runs on nightly: rustfmt.toml uses nightly-only options, so this
 # script exits rather than run on anything else. No particular nightly is
 # pinned — any recent one will do, however Rust was installed (rustup, Nix,
-# distro package). Stable coverage is CI's job (.github/workflows/tests.yml).
+# distro package). Stable and MSRV coverage is CI's job
+# (.github/workflows/tests.yml).
 # CI runs this script verbatim in its `gate` job, so this file is the single
 # source of truth for what the gate is: extend it here, not in the workflow.
 set -e
@@ -14,6 +15,11 @@ rustc --version | grep -q nightly || {
     echo "  rustup machines: rustup run nightly tests/test_all.sh" >&2
     exit 1
 }
+
+# Any rustc warning fails the gate (cargo's `build.warnings`). CI's toolchain
+# action exports the same in every job that uses it; setting it here keeps
+# this script, not the workflow, the place where that strictness is defined.
+export CARGO_BUILD_WARNINGS=deny
 
 cargo build
 cargo test
