@@ -120,12 +120,12 @@ fn macros_are_found_from_the_current_table_outwards_and_replaced_per_table() {
     scopes.define_macro("m", definition(b));
     let inner = scopes.nest(top);
     scopes.set_current(inner);
-    assert_eq!(scopes.find_macro("m").map(|found| found.body), Some(b));
+    assert_eq!(scopes.find_macro("m").map(|(found, _)| found.body), Some(b));
     scopes.define_macro("m", definition(c));
-    assert_eq!(scopes.find_macro("m").map(|found| found.body), Some(c));
-    assert_eq!(scopes.find_macro("n"), None);
+    assert_eq!(scopes.find_macro("m").map(|(found, _)| found.body), Some(c));
+    assert!(scopes.find_macro("n").is_none());
     scopes.set_current(top);
-    assert_eq!(scopes.find_macro("m").map(|found| found.body), Some(b));
+    assert_eq!(scopes.find_macro("m").map(|(found, _)| found.body), Some(b));
 }
 
 #[test]
@@ -156,4 +156,48 @@ fn a_macro_takes_values_for_its_parameters_other_than_blocks() {
     for name in ["c", "d", "e"] {
         assert!(!definition.takes_value(name), "{name}");
     }
+}
+
+#[test]
+fn a_namespace_falls_back_to_its_parent_for_properties_only() {
+    let doc = parse(b"<a><b/></a>", Declared::Utf8Only).unwrap();
+    let [b] = doc.children(doc.root()).try_into().unwrap();
+    let mut scopes = Scopes::new();
+    let top = scopes.current();
+    scopes.set(top, "p", int(1));
+    scopes.define_macro("m", Macro::new(b, Vec::new(), None));
+    let namespace = scopes.add_namespace(top, "n");
+    assert!(scopes.is_namespace(namespace));
+    assert!(!scopes.is_namespace(top));
+    assert_eq!(scopes.get(top, "n"), Some(&Entry::Namespace(namespace)));
+    assert_eq!(scopes.owner_from(namespace, "p"), Some(top));
+    scopes.set_current(namespace);
+    assert!(scopes.find_macro("m").is_none());
+    scopes.define_macro("inner", Macro::new(b, Vec::new(), None));
+    scopes.set_current(top);
+    assert_eq!(
+        scopes
+            .find_macro("n.inner")
+            .map(|(found, table)| (found.body, table)),
+        Some((b, namespace))
+    );
+    assert!(scopes.find_macro("n.m").is_none());
+    assert!(scopes.find_macro("n").is_none());
+    assert!(scopes.find_macro("m.x").is_none());
+    assert!(scopes.holds_namespace(top, "n"));
+    assert!(!scopes.holds_property_or_macro(top, "n"));
+    assert!(scopes.holds_property_or_macro(top, "p"));
+    assert!(scopes.holds_property_or_macro(top, "m"));
+}
+
+#[test]
+fn unnesting_keeps_tables_when_a_namespace_is_among_them() {
+    let mut scopes = Scopes::new();
+    let top = scopes.current();
+    let call = scopes.nest(top);
+    let namespace = scopes.add_namespace(call, "n");
+    scopes.set(namespace, "a", int(1));
+    scopes.unnest(call);
+    assert_eq!(scopes.get(namespace, "a"), Some(&int(1)));
+    assert_eq!(scopes.parent(namespace), Some(call));
 }

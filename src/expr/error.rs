@@ -31,6 +31,12 @@ pub(crate) enum ExprError {
         /// The name.
         name: String,
     },
+    /// An attribute of a namespace is one that upstream xacro's table
+    /// class defines, which hides the property of that name.
+    ShadowedAttribute {
+        /// The attribute name.
+        name: String,
+    },
     /// An operation is applied to values of types it does not accept.
     TypeMismatch {
         /// The operation and the types involved.
@@ -84,6 +90,7 @@ impl From<(ExprError, &str)> for ExpandError {
             ExprError::Unsupported { construct } => Self::UnsupportedConstruct { expr, construct },
             ExprError::UndefinedName { name } => Self::UndefinedName { expr, name },
             ExprError::DunderName { name } => Self::DunderName { expr, name },
+            ExprError::ShadowedAttribute { name } => Self::ShadowedAttribute { expr, name },
             ExprError::TypeMismatch { detail } => Self::TypeMismatch { expr, detail },
             ExprError::DivisionByZero => Self::DivisionByZero { expr },
             ExprError::Domain { function } => Self::DomainError {

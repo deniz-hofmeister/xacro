@@ -183,7 +183,9 @@ impl Ctx<'_> {
     /// # Errors
     ///
     /// [`ExpandError::NoParentScope`] for the parent scope of the top-level
-    /// table, and the errors of evaluating and coercing `text`.
+    /// table, [`ExpandError::NameCollision`] when the table the scope names
+    /// holds a namespace `name`, and the errors of evaluating and coercing
+    /// `text`.
     fn define(
         &mut self,
         name: &str,
@@ -192,6 +194,9 @@ impl Ctx<'_> {
         lazy: bool,
     ) -> Result<(), ExpandError> {
         let target = self.target(name, scope)?;
+        if self.symbols.holds_namespace(target, name) {
+            return Err(ExpandError::NameCollision { name: name.into() });
+        }
         let entry = if lazy && scope == Scope::Local {
             match literal::coerce(text).map_err(|error| (error, text))? {
                 Value::Str(text) => Entry::Lazy(text),
@@ -209,7 +214,9 @@ impl Ctx<'_> {
     }
 
     /// The table `scope` names for the property `name`: the current one,
-    /// its parent, or the outermost one.
+    /// its parent, or the outermost one. From a table that is not a
+    /// namespace, such as a macro call's, the parent scope skips the
+    /// namespaces enclosing it, so that it reaches the caller's table.
     ///
     /// # Errors
     ///
@@ -223,10 +230,24 @@ impl Ctx<'_> {
         let current = self.symbols.current();
         match scope {
             Scope::Local => Ok(current),
-            Scope::Parent => self
-                .symbols
-                .parent(current)
-                .ok_or_else(|| ExpandError::NoParentScope { name: name.into() }),
+            Scope::Parent => {
+                let mut parent = self
+                    .symbols
+                    .parent(current)
+                    .ok_or_else(|| ExpandError::NoParentScope { name: name.into() })?;
+                if !self.symbols.is_namespace(current) {
+                    // A namespace always has a parent: the table of its
+                    // include.
+                    while let Some(outer) = self
+                        .symbols
+                        .parent(parent)
+                        .filter(|_| self.symbols.is_namespace(parent))
+                    {
+                        parent = outer;
+                    }
+                }
+                Ok(parent)
+            }
             Scope::Global => Ok(self.symbols.top(current)),
         }
     }
@@ -293,7 +314,8 @@ impl Ctx<'_> {
     }
 
     /// The value of the property `name` as an expression reads it, from the
-    /// innermost table that defines it; `None` when no table does.
+    /// innermost table that defines it from `start` outwards; `None` when no
+    /// table does. A namespace is a [`Value::Namespace`].
     ///
     /// Lazy text is evaluated in the table that holds it, a string result
     /// is coerced, and the value replaces the text there. The evaluation
@@ -312,12 +334,13 @@ impl Ctx<'_> {
     /// - the errors of evaluating and coercing the text.
     pub(super) fn resolve_property(
         &mut self,
+        start: TableId,
         name: &str,
         nesting: usize,
     ) -> Result<Option<Value>, ExpandError> {
         // A lazy chain nests this once per level, so the work before and
         // after the evaluation lives in functions of its own.
-        match self.begin_resolution(name, nesting) {
+        match self.begin_resolution(start, name, nesting) {
             Ok(Resolution::Done(value)) => Ok(value),
             Ok(Resolution::Evaluate(owner, text)) => self.evaluate_lazy(name, nesting, owner, text),
             Err(error) => Err(error),
@@ -344,9 +367,10 @@ impl Ctx<'_> {
         self.finish_resolution(name, owner, text, result)
     }
 
-    /// Looks `name` up for [`resolve_property`](Self::resolve_property):
-    /// its value, or its lazy text and owning table, marked as being
-    /// resolved with its levels counted.
+    /// Looks `name` up from `start` outwards for
+    /// [`resolve_property`](Self::resolve_property): its value, or its lazy
+    /// text and owning table, marked as being resolved with its levels
+    /// counted.
     ///
     /// # Errors
     ///
@@ -354,14 +378,18 @@ impl Ctx<'_> {
     /// as [`resolve_property`](Self::resolve_property) describes them.
     fn begin_resolution(
         &mut self,
+        start: TableId,
         name: &str,
         nesting: usize,
     ) -> Result<Resolution, ExpandError> {
-        let Some(owner) = self.symbols.owner(name) else {
+        let Some(owner) = self.symbols.owner_from(start, name) else {
             return Ok(Resolution::Done(None));
         };
         let text = match self.symbols.get(owner, name) {
             Some(Entry::Value(value)) => return Ok(Resolution::Done(Some(value.clone()))),
+            Some(Entry::Namespace(namespace)) => {
+                return Ok(Resolution::Done(Some(Value::Namespace(*namespace))));
+            }
             Some(Entry::Resolving) => {
                 return Err(ExpandError::CircularProperty {
                     chain: vec![name.into()],

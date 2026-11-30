@@ -1,0 +1,1 @@
+<a xmlns:xacro="http://www.ros.org/wiki/xacro"><xacro:macro name="where"><w f="${xacro.abs_filename('x')}"/></xacro:macro><here f="${xacro.abs_filename('x')}"/></a>

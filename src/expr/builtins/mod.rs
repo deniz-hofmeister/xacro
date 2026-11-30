@@ -6,7 +6,8 @@ use super::{Env, ExprError, value::Value};
 /// A module an expression can name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Module {
-    /// `xacro`, whose only member this crate implements is `arg`.
+    /// `xacro`, whose members this crate implements are `arg` and
+    /// `abs_filename`.
     Xacro,
 }
 
@@ -15,13 +16,15 @@ impl Module {
     ///
     /// # Errors
     ///
-    /// [`ExprError::Unsupported`] for every name but `arg`.
+    /// [`ExprError::Unsupported`] for every name but `arg` and
+    /// `abs_filename`.
     pub(crate) fn member(
         self,
         name: &str,
     ) -> Result<Value, ExprError> {
         match (self, name) {
             (Self::Xacro, "arg") => Ok(Value::Builtin(Builtin::XacroArg)),
+            (Self::Xacro, "abs_filename") => Ok(Value::Builtin(Builtin::XacroAbsFilename)),
             (Self::Xacro, _) => Err(ExprError::Unsupported {
                 construct: format!("name xacro.{name}"),
             }),
@@ -34,6 +37,9 @@ impl Module {
 pub(crate) enum Builtin {
     /// `xacro.arg(name)`: the text of the argument `name`.
     XacroArg,
+    /// `xacro.abs_filename(spec)`: `spec` resolved against the directory of
+    /// the file being expanded.
+    XacroAbsFilename,
 }
 
 impl Builtin {
@@ -41,6 +47,7 @@ impl Builtin {
     fn name(self) -> &'static str {
         match self {
             Self::XacroArg => "xacro.arg",
+            Self::XacroAbsFilename => "xacro.abs_filename",
         }
     }
 }
@@ -48,13 +55,15 @@ impl Builtin {
 /// Calls `callee` with the positional arguments `args`.
 ///
 /// `xacro.arg(name)` is the argument's value as a string, unconverted,
-/// which [`Env::arg`] reads and marks used.
+/// which [`Env::arg`] reads and marks used; `xacro.abs_filename(spec)` is
+/// the path text [`Env::abs_filename`] resolves.
 ///
 /// # Errors
 ///
 /// [`ExprError::TypeMismatch`] when `callee` is not a function, for a wrong
-/// number of arguments and for a `name` that is not a string; the error of
-/// [`Env::arg`] as [`ExprError::Resolve`].
+/// number of arguments and for an argument that is not a string; the
+/// errors of [`Env::arg`] and [`Env::abs_filename`] as
+/// [`ExprError::Resolve`].
 pub(crate) fn call(
     callee: &Value,
     args: &[Value],
@@ -65,21 +74,27 @@ pub(crate) fn call(
             detail: format!("call on {}", callee.type_name()),
         });
     };
-    match (builtin, args) {
-        (Builtin::XacroArg, [Value::Str(name)]) => match env.arg(name) {
-            Ok(value) => Ok(Value::Str(value.into())),
-            Err(error) => Err(ExprError::Resolve(Box::new(error))),
-        },
-        (Builtin::XacroArg, [other]) => Err(ExprError::TypeMismatch {
-            detail: format!("{} on {}", builtin.name(), other.type_name()),
-        }),
-        (Builtin::XacroArg, _) => Err(ExprError::TypeMismatch {
-            detail: format!(
-                "{} with {} arguments, expected 1",
-                builtin.name(),
-                args.len()
-            ),
-        }),
+    let result = match (builtin, args) {
+        (Builtin::XacroArg, [Value::Str(name)]) => env.arg(name),
+        (Builtin::XacroAbsFilename, [Value::Str(spec)]) => env.abs_filename(spec),
+        (_, [other]) => {
+            return Err(ExprError::TypeMismatch {
+                detail: format!("{} on {}", builtin.name(), other.type_name()),
+            });
+        }
+        _ => {
+            return Err(ExprError::TypeMismatch {
+                detail: format!(
+                    "{} with {} arguments, expected 1",
+                    builtin.name(),
+                    args.len()
+                ),
+            });
+        }
+    };
+    match result {
+        Ok(value) => Ok(Value::Str(value.into())),
+        Err(error) => Err(ExprError::Resolve(Box::new(error))),
     }
 }
 

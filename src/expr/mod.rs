@@ -13,7 +13,7 @@ pub(crate) use error::ExprError;
 pub(crate) use format::text;
 pub(crate) use value::{Finite, Value};
 
-use crate::ExpandError;
+use crate::{ExpandError, scope::TableId};
 
 /// Deepest nesting of an expression: of parentheses, unary operators, `not`,
 /// `**` exponents and `else` branches, and of operations, counted from the
@@ -40,6 +40,33 @@ pub(crate) trait Env {
         name: &str,
         nesting: usize,
     ) -> Result<Option<Value>, ExpandError>;
+
+    /// Looks up the attribute `name` of the namespace `namespace` among the
+    /// document's properties, from that namespace's table outwards, given
+    /// the number of operations enclosing it: `Ok(None)` when no table
+    /// there has the name, which leaves it to the global names.
+    ///
+    /// # Errors
+    ///
+    /// As [`resolve`](Self::resolve).
+    fn resolve_in(
+        &mut self,
+        namespace: TableId,
+        name: &str,
+        nesting: usize,
+    ) -> Result<Option<Value>, ExpandError>;
+
+    /// The path text `xacro.abs_filename(spec)` returns: `spec` resolved
+    /// against the directory of the file being expanded.
+    ///
+    /// # Errors
+    ///
+    /// Any error resolving the path meets; the evaluation passes it on
+    /// unchanged.
+    fn abs_filename(
+        &mut self,
+        spec: &str,
+    ) -> Result<String, ExpandError>;
 
     /// Accounts for a string of `bytes` bytes the expression has just
     /// produced.
@@ -77,7 +104,8 @@ pub(crate) trait Env {
 /// [`ExpandError::UnrepresentableLiteral`] carrying the literal, and
 /// [`ExpandError::ExpressionTooDeep`] carrying [`MAX_EXPR_DEPTH`] for nesting
 /// beyond it; while evaluating it, the errors of `env` unchanged,
-/// [`ExpandError::UndefinedName`], [`ExpandError::TypeMismatch`],
+/// [`ExpandError::UndefinedName`], [`ExpandError::ShadowedAttribute`],
+/// [`ExpandError::TypeMismatch`],
 /// [`ExpandError::DivisionByZero`], [`ExpandError::DomainError`],
 /// [`ExpandError::Overflow`] and [`ExpandError::SizeLimit`] carrying
 /// [`MAX_STRING_BYTES`]. The variants with an `expr` field name the

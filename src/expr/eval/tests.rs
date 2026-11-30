@@ -5,6 +5,7 @@ use super::eval;
 use crate::{
     ExpandError,
     expr::{Env, ExprError, MAX_EXPR_DEPTH, MAX_STRING_BYTES, Value, lex::lex, parse::parse, text},
+    scope::TableId,
 };
 
 /// An environment that resolves every name to `value`, recording each
@@ -29,6 +30,25 @@ impl Env for Recorder {
     ) -> Result<Option<Value>, ExpandError> {
         self.resolved.push((name.into(), nesting));
         Ok(self.value.clone())
+    }
+
+    /// As [`resolve`](Self::resolve): no expression here reaches a
+    /// namespace.
+    fn resolve_in(
+        &mut self,
+        _: TableId,
+        name: &str,
+        nesting: usize,
+    ) -> Result<Option<Value>, ExpandError> {
+        self.resolve(name, nesting)
+    }
+
+    /// `spec` after `abs:`.
+    fn abs_filename(
+        &mut self,
+        spec: &str,
+    ) -> Result<String, ExpandError> {
+        Ok(format!("abs:{spec}"))
     }
 
     fn produced(
@@ -591,6 +611,22 @@ fn a_failed_report_stops_the_evaluation() {
             _: usize,
         ) -> Result<Option<Value>, ExpandError> {
             Ok(None)
+        }
+
+        fn resolve_in(
+            &mut self,
+            _: TableId,
+            _: &str,
+            _: usize,
+        ) -> Result<Option<Value>, ExpandError> {
+            Ok(None)
+        }
+
+        fn abs_filename(
+            &mut self,
+            spec: &str,
+        ) -> Result<String, ExpandError> {
+            Ok(spec.into())
         }
 
         fn produced(

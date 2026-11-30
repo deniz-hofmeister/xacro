@@ -84,6 +84,26 @@ impl Document {
         id
     }
 
+    /// Moves the nodes of `other` into this document's arena, attached
+    /// nowhere, and returns its root element; the comments and processing
+    /// instructions around `other`'s root are dropped.
+    pub(crate) fn adopt(
+        &mut self,
+        other: Self,
+    ) -> NodeId {
+        let offset = self.nodes.len();
+        let shift = |id: NodeId| NodeId(id.0 + offset);
+        self.nodes.extend(other.nodes.into_iter().map(|mut node| {
+            if let Node::Element { children, .. } = &mut node {
+                for child in children {
+                    *child = shift(*child);
+                }
+            }
+            node
+        }));
+        shift(other.root)
+    }
+
     /// The number of nodes ever created for this document.
     pub(crate) fn len(&self) -> usize {
         self.nodes.len()

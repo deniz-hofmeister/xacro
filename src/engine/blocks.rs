@@ -50,7 +50,7 @@ impl Ctx<'_> {
     /// - [`ExpandError::AmbiguousBlock`] when both `*name` and `**name` are
     ///   defined, and [`ExpandError::UndefinedBlock`] when neither is;
     /// - [`ExpandError::NamespaceConflict`] for a lifted namespace
-    ///   declaration that `parent` declares differently;
+    ///   declaration whose prefix is bound differently where `parent` is;
     /// - the errors of copying the block and of expanding a property
     ///   block.
     pub(super) fn insert_block(

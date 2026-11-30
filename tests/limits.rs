@@ -3,8 +3,8 @@
 //! overflow here. Each nesting limit is reached exactly and exceeded; the
 //! node and produced-text budgets are approached and exceeded.
 
-use std::thread;
-use xacro::{ExpandError, Expansion, XacroError, XacroOptions, process_str};
+use std::{path::PathBuf, thread};
+use xacro::{ExpandError, Expansion, XacroError, XacroOptions, process_file, process_str};
 
 /// Expands `source` on a thread with a 2 MiB stack.
 fn expand_small_stack(source: String) -> Result<Expansion, XacroError> {
@@ -438,6 +438,59 @@ fn diagnostics_count_against_the_text_budget() {
     let err = expand_small_stack(source).unwrap_err();
     assert!(
         matches!(err.error, ExpandError::SizeLimit { limit, .. } if limit == 256 << 20),
+        "{err:?}"
+    );
+}
+
+/// The crate's include fixtures.
+fn include_fixtures() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/crate/include")
+}
+
+#[test]
+fn a_self_including_file_is_an_error() {
+    let path = include_fixtures().join("self.xacro");
+    let err = thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(move || process_file(path, &XacroOptions::without_environment()))
+        .unwrap()
+        .join()
+        .unwrap()
+        .unwrap_err();
+    assert!(
+        matches!(err.error, ExpandError::RecursionLimit { limit: 512, .. }),
+        "{err:?}"
+    );
+    assert_eq!(err.location.files.len(), 513);
+}
+
+/// The costliest lazy chain at its limit, read in the element `e` of
+/// `end.xacro`, which `chain.xacro` includes after including itself
+/// `includes - 1` times: `includes + 2` levels of content below the
+/// root's.
+fn lazy_chain_below_includes(includes: usize) -> Result<Expansion, XacroError> {
+    let mut options = XacroOptions::without_environment();
+    options.insert_arg("7", "7");
+    let properties = lazy_properties(159, through_arg, &under_operators("7"));
+    let chain = include_fixtures().join("chain.xacro");
+    let source = xacro(&format!(
+        r#"{properties}<xacro:property name="n" value="0"/><xacro:property name="limit" value="{includes}"/><xacro:include filename="{}"/>"#,
+        chain.display()
+    ));
+    expand_small_stack_with(source, options)
+}
+
+#[test]
+fn the_costliest_lazy_chain_at_the_limit_resolves_below_the_deepest_include() {
+    let expansion = lazy_chain_below_includes(509).unwrap();
+    assert!(expansion.xml().contains("<e>a7</e>"));
+}
+
+#[test]
+fn includes_nested_beyond_the_limit_are_an_error() {
+    let err = lazy_chain_below_includes(510).unwrap_err();
+    assert!(
+        matches!(err.error, ExpandError::RecursionLimit { limit: 512, .. }),
         "{err:?}"
     );
 }

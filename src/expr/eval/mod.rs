@@ -23,10 +23,12 @@ use super::{
 ///
 /// The errors of the [`value`] operations, of global name lookup, of module
 /// members and of [`builtins::call`], and those of `env` as
-/// [`ExprError::Resolve`]. Attribute access on anything but a module is
-/// [`ExprError::Unsupported`]; the operand of `not`, `and`, `or` or a
-/// ternary condition that is a module or a function is
-/// [`ExprError::TypeMismatch`].
+/// [`ExprError::Resolve`]. Attribute access on anything but a module or a
+/// namespace is [`ExprError::Unsupported`], and on a namespace, for a name
+/// its upstream object defines itself (`items`, `parent`, …),
+/// [`ExprError::ShadowedAttribute`]; the operand of `not`, `and`, `or` or a
+/// ternary condition that is a namespace, a module or a function, and `==`
+/// or `!=` with a namespace operand, are [`ExprError::TypeMismatch`].
 pub(crate) fn eval(
     expr: &Expr,
     nesting: usize,
@@ -68,8 +70,36 @@ fn name_value(
     }
 }
 
-/// `value.name`: the member `name` of a module; on any other value,
-/// attribute access is unsupported.
+/// The attributes upstream xacro's namespace objects have of their own: those
+/// of a Python `dict` and those of its table class. Python finds them before
+/// it falls back to the namespace's properties, so a property of one of these
+/// names is unreachable by attribute access there.
+const SHADOWED: [&str; 20] = [
+    "clear",
+    "copy",
+    "fromkeys",
+    "get",
+    "items",
+    "keys",
+    "pop",
+    "popitem",
+    "setdefault",
+    "update",
+    "values",
+    "depth",
+    "parent",
+    "recursive",
+    "root",
+    "top",
+    "unevaluated",
+    "_eval_literal",
+    "_resolve_",
+    "_setitem",
+];
+
+/// `value.name`: the member `name` of a module, or the property `name` of
+/// a namespace, looked up from its table outwards and falling back to the
+/// global names; on any other value, attribute access is unsupported.
 fn attribute(
     value: &Expr,
     name: &str,
@@ -78,6 +108,14 @@ fn attribute(
 ) -> Result<Value, ExprError> {
     match eval(value, nesting, env)? {
         Value::Module(module) => module.member(name),
+        Value::Namespace(_) if SHADOWED.contains(&name) => {
+            Err(ExprError::ShadowedAttribute { name: name.into() })
+        }
+        Value::Namespace(namespace) => match env.resolve_in(namespace, name, nesting) {
+            Ok(Some(value)) => Ok(value),
+            Ok(None) => builtins::lookup(name),
+            Err(error) => Err(ExprError::Resolve(Box::new(error))),
+        },
         _ => Err(ExprError::Unsupported {
             construct: format!("attribute .{name}"),
         }),
@@ -199,11 +237,25 @@ fn ternary(
 }
 
 /// `left op right` for one link of a comparison chain.
+///
+/// `==` and `!=` with a namespace operand are a type error: Python would
+/// compare the contents of two namespaces, unevaluated property text
+/// included.
 fn compare(
     op: Compare,
     left: &Value,
     right: &Value,
 ) -> Result<bool, ExprError> {
+    let namespace = matches!(left, Value::Namespace(_)) || matches!(right, Value::Namespace(_));
+    if namespace && matches!(op, Compare::Eq | Compare::Ne) {
+        return Err(ExprError::TypeMismatch {
+            detail: format!(
+                "comparison of {} and {}",
+                left.type_name(),
+                right.type_name()
+            ),
+        });
+    }
     match op {
         Compare::Eq => Ok(value::equals(left, right)),
         Compare::Ne => Ok(!value::equals(left, right)),

@@ -9,11 +9,11 @@ Releases up to and including 0.1.3 predate this file.
 ## [Unreleased]
 
 The processing core is being rewritten: expansion is a single in-order pass
-over the crate's own XML document model. `xacro:include`,
-`xacro:element` and `xacro:attribute` are still reported as undefined
-macros, and every name in a `${…}` expression that no property
-defines, other than the `xacro` module and its `arg` function, as undefined
-or unsupported, until its feature lands.
+over the crate's own XML document model. `xacro:element` and
+`xacro:attribute` are still reported as undefined macros, and every name
+in a `${…}` expression that no property defines, other than the `xacro`
+module and its `arg` and `abs_filename` functions, as undefined or
+unsupported, until its feature lands.
 
 ### Breaking
 
@@ -73,7 +73,8 @@ or unsupported, until its feature lands.
   name); forwarding one of upstream's globals; both `*b` and `**b` visible
   to `xacro:insert_block` (upstream prefers `**b`); content inside
   `xacro:insert_block`; and namespace declarations lifted from a macro that
-  conflict with the parent's.
+  conflict with the binding of the prefix in scope at the call (declared on
+  the parent or an enclosing element).
 - **Silent:** parameters are separated by any XML whitespace. Upstream,
   after a parameter with a default, keeps the text only up to the first
   line feed that follows more text and drops the parameters after it
@@ -92,9 +93,44 @@ or unsupported, until its feature lands.
   or ends with `-` is an error. Upstream fails on `--` only when writing
   the comment, so not at all if a later xacro tag removes it, and writes a
   trailing `-` as malformed `--->`.
+- Includes that upstream xacro handles silently or with a printed warning
+  are errors: a glob that matches no file (unless `optional`), element or
+  text children of `xacro:include`, attributes other than `filename`, `ns`
+  and `optional` (namespace declarations included), a namespace
+  declaration of an included root that conflicts with the binding of the
+  prefix in scope at the include (declared on the parent or an enclosing
+  element; upstream compares only with the parent's), an `ns` that is not
+  a valid name, a namespace named like a property or macro of the same
+  scope (in either order), an included file whose root is a `xacro:`
+  element, and `==`, `!=`, truth or text of a namespace. Namespace
+  attributes that upstream's table object defines itself (`ns.items`,
+  `ns.parent`, …) are errors (`ShadowedAttribute`) instead of the
+  object's attribute.
+- **Silent:** `optional="true"` skips only a missing file of the include
+  itself; upstream also hides a missing file of a nested include and read
+  errors such as permission denied or a directory, keeping what was
+  defined before the failure.
+- **Silent:** a glob is matched only against the `filename` text; the
+  directory of the including file is taken literally, where upstream reads
+  wildcard characters in it as a pattern too.
 
 ### Added
 
+- `xacro:include` with `filename` (evaluated; a relative path is joined,
+  as text and without normalising, to the directory of the file being
+  expanded, the call site's inside a macro, `.` for `process_str`, whose
+  files are read below `base_dir`), glob patterns (`*`, `?`, `[…]`,
+  matched per path component, sorted, dotfiles only for a pattern starting
+  with `.`, `**` not recursive), `optional` and `ns`. A namespaced include
+  defines its properties and macros in a namespace reached as
+  `ns.name` in expressions (falling back to the including scope) and as
+  `<xacro:ns.macro>` or `xacro:call macro="ns.macro"`, whose body runs in
+  the namespace's scope with arguments evaluated in the caller, as ROS 2
+  xacro does since #373; `scope="parent"` in a macro skips namespaces. The
+  included root's namespace declarations move to the include's parent,
+  `Location::files` names the file being expanded, and nested includes
+  count toward the 512 levels of content. `xacro.abs_filename(spec)`
+  returns a path resolved the same way.
 - `xacro:property` with `value`, `default`, `remove`, `scope` and
   `lazy_eval`. Properties are evaluated lazily by default, at first use and
   in the scope that defines them, and keep their value; stored text is

@@ -6,6 +6,7 @@ mod comments;
 mod conditional;
 mod diagnostic;
 mod error;
+mod include;
 mod macros;
 mod property;
 
@@ -22,7 +23,8 @@ use crate::{
         write,
     },
     expr::{Env, Value},
-    scope::Scopes,
+    path,
+    scope::{Scopes, TableId},
     text,
 };
 use comments::Marker;
@@ -34,14 +36,15 @@ use std::{
 
 /// Most levels of element content being expanded at once: the content of
 /// each element, of each macro body called, of each macro call's children,
-/// of each kept conditional and of each property block inserted counts one
-/// level while it expands.
+/// of each kept conditional, of each property block inserted and of each
+/// included file counts one level while it expands.
 ///
 /// It exceeds the deepest XML nesting the reader accepts
 /// ([`MAX_XML_DEPTH`](crate::dom::read::MAX_XML_DEPTH)), so every document
 /// that reads also expands without macros, with room for macro calls. A
-/// level nests at most about 1.4 KiB of stack in a debug build on x86-64
-/// (inserting a property block, or expanding a call's children).
+/// level nests at most about 1.5 KiB of stack in a debug build on x86-64
+/// (including a file; inserting a property block or expanding a call's
+/// children takes about 1.4 KiB).
 pub(crate) const MAX_DEPTH: usize = 512;
 
 /// Most levels of lazy property resolution in progress at once: each
@@ -53,7 +56,7 @@ pub(crate) const MAX_DEPTH: usize = 512;
 /// (a resolution reached through `$(…)` in text joined from several
 /// pieces), an operation at most about 1 KiB. The deepest content
 /// ([`MAX_DEPTH`]) holding the deepest lazy resolution, which ends in the
-/// deepest expression, takes about 1.4 MiB, so it fits on a 2 MiB thread
+/// deepest expression, takes less than 1.5 MiB, so it fits on a 2 MiB thread
 /// (`tests/limits.rs` checks it).
 pub(crate) const MAX_LAZY_DEPTH: usize = 160;
 
@@ -150,6 +153,8 @@ enum Child {
     Arg,
     /// `xacro:insert_block`.
     InsertBlock,
+    /// `xacro:include`.
+    Include,
     /// `xacro:call`.
     DynamicCall,
     /// Any other `xacro:` element.
@@ -188,6 +193,11 @@ pub(crate) struct Ctx<'o> {
     /// The levels of element content being expanded, counted as
     /// [`MAX_DEPTH`] counts them.
     depth: usize,
+    /// The elements whose children are being expanded, outermost first;
+    /// content expanded in an element outside the document ends up below
+    /// the element under it, so the namespace declarations in scope where
+    /// content is placed are looked up through them.
+    expanding: Vec<NodeId>,
     /// The levels of the lazy property resolutions in progress, counted as
     /// [`MAX_LAZY_DEPTH`] counts them, in [`OPERATIONS_PER_LEVEL`]-ths of a
     /// level.
@@ -232,6 +242,7 @@ impl<'o> Ctx<'o> {
             symbols: Scopes::new(),
             marker,
             depth: 0,
+            expanding: Vec::new(),
             lazy_depth: 0,
             macro_stack: Vec::new(),
             produced: 0,
@@ -361,12 +372,14 @@ impl<'o> Ctx<'o> {
     /// The children are taken from `id` and handed back one by one as they
     /// are handled, so each handler sees the ones before it as `id`'s
     /// children. A `xacro:property` defines a property, `xacro:macro` a
-    /// macro, `xacro:arg` an argument, and all three are dropped; `xacro:if` and `xacro:unless` are
-    /// replaced by their expanded children or dropped, as their condition
-    /// decides; `xacro:insert_block` is replaced by the block it names;
-    /// `xacro:call` and any other element whose name has the `xacro:` prefix
-    /// call a macro and are replaced by its expanded body; any other element
-    /// is evaluated recursively, and text is evaluated. A comment
+    /// macro, `xacro:arg` an argument, and all three are dropped; `xacro:if`
+    /// and `xacro:unless` are replaced by their expanded children or
+    /// dropped, as their condition decides; `xacro:insert_block` is
+    /// replaced by the block it names; `xacro:include` by the expanded
+    /// content of the files it names;
+    /// `xacro:call` and any other element whose name has the `xacro:`
+    /// prefix call a macro and are replaced by its expanded body; any other
+    /// element is evaluated recursively, and text is evaluated. A comment
     /// containing `xacro:eval-comments` is dropped and turns the evaluation
     /// of the comments after it on (off with `xacro:eval-comments:off`),
     /// until the next element or text that is not blank; each loop over
@@ -387,6 +400,7 @@ impl<'o> Ctx<'o> {
         if let failed @ Err(_) = self.enter() {
             return failed;
         }
+        self.expanding.push(id);
         let pending = self
             .doc
             .children_mut(id)
@@ -402,6 +416,7 @@ impl<'o> Ctx<'o> {
             }
             rest = after;
         }
+        self.expanding.pop();
         self.depth -= 1;
         Ok(())
     }
@@ -444,6 +459,7 @@ impl<'o> Ctx<'o> {
             Child::Macro => self.define_macro(parent, child, has_next),
             Child::Arg => self.declare_arg(parent, child, has_next),
             Child::InsertBlock => self.insert_block(parent, child),
+            Child::Include => self.include(parent, child, has_next),
             Child::DynamicCall => self.call(parent, child, has_next, true),
             Child::Call => self.call(parent, child, has_next, false),
             Child::Plain => self.plain(parent, child),
@@ -484,6 +500,7 @@ impl<'o> Ctx<'o> {
                 Some("macro") => Child::Macro,
                 Some("arg") => Child::Arg,
                 Some("insert_block") => Child::InsertBlock,
+                Some("include") => Child::Include,
                 Some("call") => Child::DynamicCall,
                 Some(_) => Child::Call,
                 None => Child::Plain,
@@ -569,8 +586,10 @@ impl<'o> Ctx<'o> {
     ///
     /// # Errors
     ///
-    /// [`ExpandError::NamespaceConflict`] when `to` declares one of the
-    /// prefixes with a different namespace.
+    /// [`ExpandError::NamespaceConflict`] when one of the prefixes is bound
+    /// to a different namespace where `to` is: by `to`, or else by the
+    /// nearest element being expanded that declares it, since a declaration
+    /// on `to` would rebind the prefix for the content `to` already holds.
     fn lift_namespaces(
         &mut self,
         from: NodeId,
@@ -584,23 +603,44 @@ impl<'o> Ctx<'o> {
                 .collect(),
             _ => return Ok(()),
         };
-        let Some(Node::Element { attrs, .. }) = self.doc.node_mut(to) else {
-            return Ok(());
-        };
         for (name, value) in declarations {
-            match attrs.iter().find(|(existing, _)| *existing == name) {
-                Some((_, existing)) if *existing != value => {
+            let declared_on_to = self.declaration(to, &name).is_some();
+            let in_scope = std::iter::once(to)
+                .chain(self.expanding.iter().rev().copied())
+                .find_map(|element| self.declaration(element, &name));
+            match in_scope {
+                Some(existing) if existing != value => {
                     return Err(ExpandError::NamespaceConflict {
                         prefix: name.trim_start_matches("xmlns:").into(),
-                        existing: existing.clone(),
+                        existing: existing.into(),
                         new: value,
                     });
                 }
-                Some(_) => {}
-                None => attrs.push((name, value)),
+                _ if declared_on_to => {}
+                _ => {
+                    if let Some(Node::Element { attrs, .. }) = self.doc.node_mut(to) {
+                        attrs.push((name, value));
+                    }
+                }
             }
         }
         Ok(())
+    }
+
+    /// The value of the attribute `name` of the element `id`, if it has
+    /// one.
+    fn declaration(
+        &self,
+        id: NodeId,
+        name: &str,
+    ) -> Option<&str> {
+        match self.doc.node(id) {
+            Some(Node::Element { attrs, .. }) => attrs
+                .iter()
+                .find(|(existing, _)| existing == name)
+                .map(|(_, value)| value.as_str()),
+            _ => None,
+        }
     }
 
     /// Adds a deep copy of the node `id` to the document, attached
@@ -630,7 +670,33 @@ impl Env for Ctx<'_> {
         name: &str,
         nesting: usize,
     ) -> Result<Option<Value>, ExpandError> {
-        self.resolve_property(name, nesting)
+        self.resolve_property(self.symbols.current(), name, nesting)
+    }
+
+    fn resolve_in(
+        &mut self,
+        namespace: TableId,
+        name: &str,
+        nesting: usize,
+    ) -> Result<Option<Value>, ExpandError> {
+        self.resolve_property(namespace, name, nesting)
+    }
+
+    /// `spec` resolved against the directory of the innermost file being
+    /// expanded, as `xacro:include` resolves it, accounting for the text.
+    ///
+    /// # Errors
+    ///
+    /// [`ExpandError::NonUtf8Path`] for a relative `spec` when that file's
+    /// path is not valid UTF-8, and the errors of
+    /// [`produced`](Env::produced).
+    fn abs_filename(
+        &mut self,
+        spec: &str,
+    ) -> Result<String, ExpandError> {
+        let resolved = path::resolve(spec, self.top_file())?;
+        self.produced(resolved.len())?;
+        Ok(resolved)
     }
 
     /// The value of the argument `name`, which marks it used.

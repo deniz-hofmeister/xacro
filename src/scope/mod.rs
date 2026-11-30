@@ -30,6 +30,18 @@ pub(crate) enum Entry {
     /// A `xacro:property` element without a value, whose children are
     /// expanded at each insertion, in the inserting scope.
     PropertyBlock(NodeId),
+    /// The namespace table a `xacro:include` with `ns` created.
+    Namespace(TableId),
+}
+
+/// What a table is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// The document's top-level table, or a macro call's.
+    Local,
+    /// The table of a `xacro:include` with `ns`: its properties fall back
+    /// to the include's table, its macros to none.
+    Namespace,
 }
 
 /// A macro definition.
@@ -78,32 +90,58 @@ impl Macro {
     }
 }
 
+/// What a macro lookup finds under a name.
+#[derive(Debug)]
+enum Found {
+    /// A macro.
+    Macro(Rc<Macro>),
+    /// A namespace.
+    Namespace(TableId),
+}
+
 /// One scope's definitions and the scope it is nested in.
 #[derive(Debug)]
 struct Table {
+    /// What the table is for.
+    kind: Kind,
     /// The enclosing table; `None` for the document's top-level table.
     parent: Option<TableId>,
-    /// The properties and blocks by name.
+    /// The properties, blocks and namespaces by name.
     entries: BTreeMap<String, Entry>,
     /// The macros by name.
     macros: BTreeMap<String, Rc<Macro>>,
 }
 
 impl Table {
-    /// An empty table nested in `parent`.
-    fn new(parent: Option<TableId>) -> Self {
+    /// An empty table of `kind` nested in `parent`.
+    fn new(
+        kind: Kind,
+        parent: Option<TableId>,
+    ) -> Self {
         Self {
+            kind,
             parent,
             entries: BTreeMap::new(),
             macros: BTreeMap::new(),
+        }
+    }
+
+    /// The table macro lookup continues in when this one lacks a name:
+    /// the enclosing table, except for a namespace, whose macros fall back
+    /// to none.
+    fn macro_parent(&self) -> Option<TableId> {
+        match self.kind {
+            Kind::Local => self.parent,
+            Kind::Namespace => None,
         }
     }
 }
 
 /// Every symbol table of one expansion, and the one expansion is in.
 ///
-/// Tables form a stack: [`unnest`](Self::unnest) frees the newest ones, and
-/// a [`TableId`] stays valid until then.
+/// Tables form a stack: [`unnest`](Self::unnest) frees the newest ones
+/// unless a namespace is among them, and a [`TableId`] stays valid until
+/// then.
 #[derive(Debug)]
 pub(crate) struct Scopes {
     /// The tables; the first is the document's top-level table.
@@ -118,7 +156,7 @@ impl Scopes {
     #[must_use]
     pub(crate) fn new() -> Self {
         Self {
-            tables: vec![Table::new(None)],
+            tables: vec![Table::new(Kind::Local, None)],
             current: TableId(0),
         }
     }
@@ -128,17 +166,52 @@ impl Scopes {
         &mut self,
         parent: TableId,
     ) -> TableId {
-        self.tables.push(Table::new(Some(parent)));
+        self.tables.push(Table::new(Kind::Local, Some(parent)));
         TableId(self.tables.len() - 1)
     }
 
-    /// Frees `table` and every table added after it; the top-level table is
-    /// never freed.
+    /// Adds an empty namespace table nested in `parent`, defines it as
+    /// `name` in `parent`, replacing any namespace of that name there, and
+    /// returns it.
+    ///
+    /// Properties the namespace lacks are looked up from `parent`
+    /// outwards; macros it lacks are not looked up anywhere else.
+    pub(crate) fn add_namespace(
+        &mut self,
+        parent: TableId,
+        name: &str,
+    ) -> TableId {
+        self.tables.push(Table::new(Kind::Namespace, Some(parent)));
+        let namespace = TableId(self.tables.len() - 1);
+        self.set(parent, name, Entry::Namespace(namespace));
+        namespace
+    }
+
+    /// Frees `table` and every table added after it, unless one of them is
+    /// a namespace, which a value can refer to after the scope that created
+    /// it ends; the top-level table is never freed.
     pub(crate) fn unnest(
         &mut self,
         table: TableId,
     ) {
-        self.tables.truncate(table.0.max(1));
+        let from = table.0.max(1);
+        let namespaced = self
+            .tables
+            .get(from..)
+            .is_some_and(|freed| freed.iter().any(|table| table.kind == Kind::Namespace));
+        if !namespaced {
+            self.tables.truncate(from);
+        }
+    }
+
+    /// Whether `table` is a namespace.
+    pub(crate) fn is_namespace(
+        &self,
+        table: TableId,
+    ) -> bool {
+        self.tables
+            .get(table.0)
+            .is_some_and(|table| table.kind == Kind::Namespace)
     }
 
     /// The table names are defined in and looked up from.
@@ -180,7 +253,16 @@ impl Scopes {
         &self,
         name: &str,
     ) -> Option<TableId> {
-        let mut table = Some(self.current);
+        self.owner_from(self.current, name)
+    }
+
+    /// The innermost table, from `start` outwards, that defines `name`.
+    pub(crate) fn owner_from(
+        &self,
+        start: TableId,
+        name: &str,
+    ) -> Option<TableId> {
+        let mut table = Some(start);
         while let Some(id) = table {
             let held = self.tables.get(id.0)?;
             if held.entries.contains_key(name) {
@@ -232,21 +314,88 @@ impl Scopes {
             .is_some_and(|table| table.entries.remove(name).is_some())
     }
 
-    /// The macro `name` as the innermost table defining it, from the
-    /// current one outwards, holds it.
+    /// The macro `name` names, with the table its body's table nests in:
+    /// the current one for a plain name; for a dotted name `a.b.m`, the
+    /// namespace `a.b`, whose macro `m` is.
+    ///
+    /// A plain name is looked up from the current table outwards, through
+    /// the macro tables only: a namespace's macros fall back to no other
+    /// table. In a dotted name, the first namespace is looked up the same
+    /// way, each later one and the macro only in the namespace before it.
+    /// `None` when a segment names nothing, or names a macro where a
+    /// namespace is expected, or a namespace where a macro is.
     pub(crate) fn find_macro(
         &self,
         name: &str,
-    ) -> Option<Rc<Macro>> {
-        let mut table = Some(self.current);
+    ) -> Option<(Rc<Macro>, TableId)> {
+        let Some((path, last)) = name.rsplit_once('.') else {
+            let Found::Macro(found) = self.find(self.current, name, true)? else {
+                return None;
+            };
+            return Some((found, self.current));
+        };
+        let mut segments = path.split('.');
+        let first = segments.next()?;
+        let Found::Namespace(mut namespace) = self.find(self.current, first, true)? else {
+            return None;
+        };
+        for segment in segments {
+            let Found::Namespace(inner) = self.find(namespace, segment, false)? else {
+                return None;
+            };
+            namespace = inner;
+        }
+        match self.find(namespace, last, false)? {
+            Found::Macro(found) => Some((found, namespace)),
+            Found::Namespace(_) => None,
+        }
+    }
+
+    /// The macro or namespace `name` as the innermost table defining it,
+    /// from `start` outwards through the macro tables when `outwards`,
+    /// holds it, else as `start` alone holds it.
+    fn find(
+        &self,
+        start: TableId,
+        name: &str,
+        outwards: bool,
+    ) -> Option<Found> {
+        let mut table = Some(start);
         while let Some(id) = table {
             let held = self.tables.get(id.0)?;
             if let Some(found) = held.macros.get(name) {
-                return Some(Rc::clone(found));
+                return Some(Found::Macro(Rc::clone(found)));
             }
-            table = held.parent;
+            if let Some(Entry::Namespace(namespace)) = held.entries.get(name) {
+                return Some(Found::Namespace(*namespace));
+            }
+            table = held.macro_parent().filter(|_| outwards);
         }
         None
+    }
+
+    /// Whether `table` itself holds the namespace `name`.
+    pub(crate) fn holds_namespace(
+        &self,
+        table: TableId,
+        name: &str,
+    ) -> bool {
+        matches!(self.get(table, name), Some(Entry::Namespace(_)))
+    }
+
+    /// Whether `table` itself defines `name` as a property or a macro.
+    pub(crate) fn holds_property_or_macro(
+        &self,
+        table: TableId,
+        name: &str,
+    ) -> bool {
+        self.tables.get(table.0).is_some_and(|held| {
+            held.macros.contains_key(name)
+                || held
+                    .entries
+                    .get(name)
+                    .is_some_and(|entry| !matches!(entry, Entry::Namespace(_)))
+        })
     }
 
     /// Defines the macro `name` in the current table, replacing any earlier

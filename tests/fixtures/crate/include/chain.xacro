@@ -1,0 +1,1 @@
+<a xmlns:xacro="http://www.ros.org/wiki/xacro"><xacro:property name="n" value="${n + 1}" scope="global"/><xacro:include filename="${'chain.xacro' if n &lt; limit else 'end.xacro'}"/></a>

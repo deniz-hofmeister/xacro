@@ -1,8 +1,8 @@
 //! Output depends only on the document and the options' contents: not on
 //! the order options were inserted in, and not on the thread or run.
 
-use std::thread;
-use xacro::{Expansion, XacroOptions, process_str};
+use std::{path::PathBuf, thread};
+use xacro::{Expansion, XacroOptions, process_file, process_str};
 
 const SOURCE: &str = r#"<robot z="$(arg z)" a="$(arg a)" m="$(find m)">
   <link b="$(find b)" y="$(arg y)" c="3" x="1"/>
@@ -72,4 +72,29 @@ fn insertion_order_of_the_environment_does_not_change_the_result() {
         reordered.xml(),
         "<?xml version=\"1.0\" ?>\n<robot a=\"0\" b=\"2\" c=\"3\"/>\n"
     );
+}
+
+/// The expansion of the vendored PR2 description, which includes files
+/// through `$(find xacro)`.
+fn pr2() -> Expansion {
+    let package = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ros_xacro");
+    let mut options = XacroOptions::without_environment();
+    options.insert_package("xacro", &package).unwrap();
+    process_file(package.join("test/robots/pr2/pr2.urdf.xacro"), &options).unwrap()
+}
+
+#[test]
+fn repeated_expansions_of_a_description_with_includes_are_identical() {
+    let first = pr2();
+    for _ in 0..2 {
+        let again = pr2();
+        assert_eq!(again.xml(), first.xml());
+        assert_eq!(again, first);
+    }
+    let threads = [thread::spawn(pr2), thread::spawn(pr2)];
+    for handle in threads {
+        let expansion = handle.join().unwrap();
+        assert_eq!(expansion.xml(), first.xml());
+        assert_eq!(expansion, first);
+    }
 }

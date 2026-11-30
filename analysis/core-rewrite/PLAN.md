@@ -52,6 +52,12 @@ Where a landed milestone deviates from the text below, the code and this list wi
 - **09** `xacro:arg` with element, CDATA, processing-instruction or non-whitespace text content is `UnexpectedContent` (upstream drops it). `xmlns:*` on it is exempt, as W1 says: it has no content a declaration could bind.
 - **09** `Value::is_true` became the fallible `Value::truth()` (a module or function has no truth value). `Value::Module`/`Value::Builtin` exist; every `xacro.*` member other than `arg` is `UnsupportedConstruct` until its milestone. A wrong argument count or type for `xacro.arg` is `TypeMismatch`.
 - **09** `with_environment` takes `Into<String>` pairs; passing `std::env::vars()` panics in std on a non-Unicode variable, which its rustdoc states. Flag for the maintainer whether OS strings should be accepted.
+- **10** No scoped helper for `Ctx.files`: a file is pushed once it has been read and popped after a successful expansion; an error leaves it on the stack (as the macro stack), which is what locates a malformed include in its own file. An `Io` error precedes the push.
+- **10** A relative spec joins the directory text of the file being expanded as it is: no `./` is prefixed when that file's path has no directory part (upstream `os.path.join('', spec)`); `.` is used only for string input.
+- **10** Wildcards are looked for only in the evaluated `filename` text, never in the including file's directory. A pattern ending in `/` matches directories only. Listing errors other than not-found/not-a-directory are `Io`.
+- **10** Narrows 07: a computed `xacro:call` name may be dotted when every part is a valid macro name. An included root with a `xacro:` name is `XacroRoot`. `xmlns:*` on `xacro:include` is `UnknownAttribute` (corpus: 0 of 499 includes). An empty raw `ns=""` means no namespace.
+- **10** `ShadowedAttribute` also covers upstream Table's own attributes `unevaluated`, `recursive`, `_eval_literal`, `_resolve_`, `_setitem`. Comparing a namespace, its truth value, its text and its boolean reading are errors.
+- **10** `lift_namespaces` checks the binding in scope (the target or its nearest ancestor being expanded), not only the direct parent. `Scopes::unnest` keeps tables when a namespace is among them.
 
 ## Citation keys
 

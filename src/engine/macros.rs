@@ -80,7 +80,9 @@ impl Ctx<'_> {
     ///   containing `.`, starting with `xacro:`, or naming `call` or one of
     ///   the xacro elements (`if`, `unless`, `property`, `include`, `arg`,
     ///   `macro`, `insert_block`, `element`, `attribute`);
-    /// - the errors of [`params::parse`].
+    /// - the errors of [`params::parse`];
+    /// - [`ExpandError::NameCollision`] when the current table holds a
+    ///   namespace of the name.
     pub(super) fn define_macro(
         &mut self,
         parent: NodeId,
@@ -117,6 +119,9 @@ impl Ctx<'_> {
         }
         let params = params::parse(name, attr("params").unwrap_or_default())?;
         let name = name.to_owned();
+        if self.symbols.holds_namespace(self.symbols.current(), &name) {
+            return Err(ExpandError::NameCollision { name });
+        }
         self.marker
             .remove_previous_comments(&mut self.doc, parent, has_next);
         let definition = Macro::new(tag, params, self.files.last().cloned().flatten());
@@ -127,9 +132,12 @@ impl Ctx<'_> {
     /// Handles the macro call `tag`, which would follow the current
     /// children of `parent` and is followed by more when `has_next`:
     /// `xacro:call` when `dynamic`, which names the macro in its `macro`
-    /// attribute, else `xacro:NAME`.
+    /// attribute, else `xacro:NAME`. A dotted name `a.b.m` calls the macro
+    /// `m` of the namespace `b` inside the namespace `a`, as
+    /// [`Scopes::find_macro`](crate::scope::Scopes::find_macro) resolves it.
     ///
-    /// The arguments are bound in a table nested in the caller's: each
+    /// The arguments are bound in a table nested in the caller's, or for a
+    /// dotted name in the namespace's: each
     /// attribute, evaluated in the caller and coerced; then each block
     /// parameter, in declaration order, to the next element child, the
     /// children having been expanded in the caller; then each other
@@ -146,8 +154,10 @@ impl Ctx<'_> {
     ///
     /// - [`ExpandError::MissingAttribute`] for `xacro:call` without a
     ///   non-empty `macro`, and [`ExpandError::InvalidMacroName`] when it
-    ///   evaluates to a name no macro can have;
-    /// - [`ExpandError::UndefinedMacro`] for a name no table defines;
+    ///   evaluates to a name of which a dot-separated part is a name no
+    ///   macro can have;
+    /// - [`ExpandError::UndefinedMacro`] for a name that names no macro,
+    ///   including a dotted name whose namespace part names no namespace;
     /// - [`ExpandError::UnknownParameter`] for an attribute that names no
     ///   parameter other than a block parameter, a namespace declaration
     ///   included;
@@ -165,7 +175,7 @@ impl Ctx<'_> {
     /// - [`ExpandError::MissingParameters`] for the parameters left
     ///   unbound, in declaration order;
     /// - [`ExpandError::NamespaceConflict`] for a lifted namespace
-    ///   declaration that `parent` declares differently;
+    ///   declaration whose prefix is bound differently where `parent` is;
     /// - the errors of evaluating the arguments, the defaults, the children
     ///   and the body.
     pub(super) fn call(
@@ -270,7 +280,7 @@ impl Ctx<'_> {
     /// # Errors
     ///
     /// [`ExpandError::NamespaceConflict`] for a lifted namespace
-    /// declaration that `parent` declares differently.
+    /// declaration whose prefix is bound differently where `parent` is.
     fn leave_body(
         &mut self,
         parent: NodeId,
@@ -309,7 +319,7 @@ impl Ctx<'_> {
         } else {
             element.trim_start_matches("xacro:").to_owned()
         };
-        let definition = self
+        let (definition, scope) = self
             .symbols
             .find_macro(&name)
             .ok_or_else(|| ExpandError::UndefinedMacro { name: name.clone() })?;
@@ -332,7 +342,7 @@ impl Ctx<'_> {
         if defines {
             return Err(ExpandError::UnexpectedContent { element });
         }
-        let table = self.symbols.nest(self.symbols.current());
+        let table = self.symbols.nest(scope);
         for (param, raw) in attrs {
             let value = text::eval_text(self, &raw)?;
             let value = literal::coerce_value(value).map_err(|error| (error, raw.as_str()))?;
@@ -353,7 +363,8 @@ impl Ctx<'_> {
     ///
     /// [`ExpandError::MissingAttribute`] for a missing or empty `macro`,
     /// the errors of evaluating it, and [`ExpandError::InvalidMacroName`]
-    /// for a name no macro can have.
+    /// for a name of which a dot-separated part is a name no macro can
+    /// have.
     fn dynamic_name(
         &mut self,
         element: &str,
@@ -370,7 +381,7 @@ impl Ctx<'_> {
         };
         let (_, raw) = attrs.remove(position);
         let name = text::eval_string(self, &raw)?;
-        if is_valid_macro_name(&name) {
+        if name.split('.').all(is_valid_macro_name) {
             Ok(name)
         } else {
             Err(ExpandError::InvalidMacroName { name })
@@ -466,7 +477,9 @@ impl Ctx<'_> {
             Kind::Required | Kind::Block | Kind::MultiBlock => return Ok(None),
             Kind::Default(text) => text,
             Kind::Forward(fallback) => {
-                if let Some(value) = self.resolve_property(&param.name, 0)? {
+                if let Some(value) =
+                    self.resolve_property(self.symbols.current(), &param.name, 0)?
+                {
                     return Ok(Some(literal::coerce_value(value).map_err(|error| {
                         ExpandError::from((error, param.name.as_str()))
                     })?));

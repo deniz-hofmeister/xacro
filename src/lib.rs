@@ -7,13 +7,16 @@
 //! and `$(env)` / `$(optenv)` from the variables the options provide are
 //! substituted, and `${…}` expressions over numbers, strings, bools and
 //! `None` are evaluated with Python's semantics (bools are written `true` /
-//! `false`, floats as Python's `repr`), `xacro.arg(name)` included.
+//! `false`, floats as Python's `repr`), `xacro.arg(name)` and
+//! `xacro.abs_filename(spec)` included.
 //! `xacro:arg` declares argument defaults; `xacro:property` defines
 //! properties, evaluated lazily, that expressions read; `xacro:if` /
 //! `xacro:unless` keep or drop their content; `xacro:macro` defines macros
 //! that `<xacro:NAME>` and `xacro:call` expand, with parameters, defaults
-//! and blocks for `xacro:insert_block`. `xacro:include`, `xacro:element`
-//! and `xacro:attribute` are still undefined macros.
+//! and blocks for `xacro:insert_block`; `xacro:include` expands other files
+//! in place, optionally into a namespace (`ns`) whose properties and macros
+//! are reached as `ns.name`. `xacro:element` and `xacro:attribute` are
+//! still undefined macros.
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 #![warn(missing_debug_implementations)]
@@ -48,15 +51,18 @@ use std::path::Path;
 ///
 /// The file is read as bytes and decoded per its XML declaration. A relative
 /// `path` is resolved by the operating system against the process's working
-/// directory. Nothing is written.
+/// directory, and so are the files `xacro:include` names: a relative
+/// `filename` is joined, as text, to the directory part of the including
+/// file's path as given. Nothing is written.
 ///
 /// # Errors
 ///
 /// Returns [`XacroError`] with the [`Location`] where expansion stopped; its
 /// `error` is the first [`ExpandError`] in document and evaluation order
 /// (attribute checks of an element precede its evaluation).
-/// [`ExpandError::Io`] reports a file that cannot be read, and `$(cwd)` is
-/// [`ExpandError::CwdUnavailable`].
+/// [`ExpandError::Io`] reports a file that cannot be read,
+/// [`ExpandError::NonUtf8Path`] a relative include in a file whose path is
+/// not valid UTF-8, and `$(cwd)` is [`ExpandError::CwdUnavailable`].
 pub fn process_file(
     path: impl AsRef<Path>,
     options: &XacroOptions,
@@ -67,7 +73,8 @@ pub fn process_file(
 /// Expands xacro `source` text and returns the result.
 ///
 /// `base_dir` must be absolute; `$(cwd)` expands to its lexically normalised
-/// text.
+/// text. A relative `filename` of `xacro:include` in `source` resolves
+/// against `.`, and the file read is that path below `base_dir`.
 ///
 /// # Errors
 ///
