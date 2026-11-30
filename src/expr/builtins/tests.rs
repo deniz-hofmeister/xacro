@@ -1,7 +1,7 @@
 //! Tests of global name lookup.
 
 use super::{Builtin, Module, UPSTREAM_GLOBALS, is_space, lookup};
-use crate::expr::{ExprError, Value};
+use crate::expr::{ExprError, Finite, Value, math::Function};
 
 #[test]
 fn xacro_is_the_xacro_module_with_its_arg_function() {
@@ -14,7 +14,18 @@ fn xacro_is_the_xacro_module_with_its_arg_function() {
 
 #[test]
 fn another_upstream_global_is_unsupported() {
-    for name in ["max", "math", "pi", "sin", "load_yaml", "inf", "ulp"] {
+    for name in [
+        "max",
+        "load_yaml",
+        "inf",
+        "nan",
+        "list",
+        "bool",
+        "map",
+        "min",
+        "sorted",
+        "range",
+    ] {
         assert_eq!(
             lookup(name),
             Err(ExprError::Unsupported {
@@ -47,14 +58,64 @@ fn the_upstream_globals_are_listed_once_each() {
 }
 
 #[test]
-fn len_and_dict_are_functions() {
+fn every_math_member_but_inf_and_nan_resolves_as_a_bare_name_and_in_math() {
+    let members = &UPSTREAM_GLOBALS[21..];
+    for name in members {
+        let bare = lookup(name);
+        let qualified = Module::Math.member(name);
+        if matches!(*name, "inf" | "nan") {
+            assert!(bare.is_err() && qualified.is_err(), "{name}");
+        } else {
+            assert!(bare.is_ok(), "{name}: {bare:?}");
+            assert_eq!(bare, qualified, "{name}");
+        }
+    }
+    assert_eq!(
+        Module::Math.member("fma"),
+        Err(ExprError::Unsupported {
+            construct: "name math.fma".into()
+        })
+    );
+}
+
+#[test]
+fn the_math_constants_are_the_std_constants() {
+    let float = |x: f64| Ok(Value::Float(Finite::new(x).unwrap()));
+    assert_eq!(lookup("pi"), float(std::f64::consts::PI));
+    assert_eq!(lookup("e"), float(std::f64::consts::E));
+    assert_eq!(Module::Math.member("tau"), float(std::f64::consts::TAU));
+    assert_eq!(
+        lookup("sin"),
+        Ok(Value::Builtin(Builtin::Math(Function::Sin)))
+    );
+}
+
+#[test]
+fn the_conversion_functions_are_global_and_partly_in_python() {
     assert_eq!(lookup("len"), Ok(Value::Builtin(Builtin::Len)));
     assert_eq!(lookup("dict"), Ok(Value::Builtin(Builtin::Dict)));
-    for name in ["list", "bool", "map", "min", "max", "sorted", "range"] {
+    assert_eq!(lookup("str"), Ok(Value::Builtin(Builtin::Str)));
+    assert_eq!(lookup("int"), Ok(Value::Builtin(Builtin::Int)));
+    assert_eq!(lookup("float"), Ok(Value::Builtin(Builtin::Float)));
+    assert_eq!(lookup("round"), Ok(Value::Builtin(Builtin::Round)));
+    assert_eq!(lookup("python"), Ok(Value::Module(Module::Python)));
+    assert_eq!(
+        Module::Python.member("str"),
+        Ok(Value::Builtin(Builtin::Str))
+    );
+    assert_eq!(
+        Module::Python.member("int"),
+        Ok(Value::Builtin(Builtin::Int))
+    );
+    assert_eq!(
+        Module::Python.member("ord"),
+        Ok(Value::Builtin(Builtin::Ord))
+    );
+    for name in ["float", "len", "zip", "sum", "abs", "nonexistent"] {
         assert_eq!(
-            lookup(name),
+            Module::Python.member(name),
             Err(ExprError::Unsupported {
-                construct: format!("name {name}")
+                construct: format!("name python.{name}")
             }),
             "{name}"
         );

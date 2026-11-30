@@ -116,6 +116,56 @@ pub(crate) fn boolean(value: &Value) -> Result<bool, ExprError> {
     }
 }
 
+/// The int Python's `int(text)` reads: an optionally signed run of ASCII
+/// digits, leading zeros allowed, with single underscores between digits
+/// and surrounding ASCII whitespace as [`coerce`] strips it; `None` for any
+/// other text, non-ASCII digits and whitespace included.
+///
+/// # Errors
+///
+/// [`ExprError::Overflow`] for an int beyond `i64`.
+pub(crate) fn int_text(text: &str) -> Option<Result<i64, ExprError>> {
+    let digits = without_underscores(trim(text))?;
+    int_spelling(&digits)?;
+    Some(digits.parse().map_err(|_| ExprError::Overflow))
+}
+
+/// The float Python's `float(text)` reads: a decimal float as [`coerce`]
+/// reads one, leading zeros allowed, with single underscores between
+/// digits; `None` for any other text.
+///
+/// # Errors
+///
+/// [`ExprError::UnrepresentableLiteral`] for a spelling that is not finite
+/// (`inf`, `nan`, `1e400`).
+pub(crate) fn float_text(text: &str) -> Option<Result<Finite, ExprError>> {
+    let trimmed = trim(text);
+    let spelling = without_underscores(trimmed)?;
+    float_spelling(&spelling)?;
+    Some(spelling.parse().ok().and_then(Finite::new).ok_or_else(|| {
+        ExprError::UnrepresentableLiteral {
+            value: trimmed.into(),
+        }
+    }))
+}
+
+/// `text` without its underscores, if each stands between two ASCII
+/// digits.
+fn without_underscores(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let separates_digits = |at: usize| {
+        let digit = |index: Option<usize>| {
+            index
+                .and_then(|index| bytes.get(index))
+                .is_some_and(u8::is_ascii_digit)
+        };
+        digit(at.checked_sub(1)) && digit(at.checked_add(1))
+    };
+    text.match_indices('_')
+        .all(|(at, _)| separates_digits(at))
+        .then(|| text.replace('_', ""))
+}
+
 /// `text` without the ASCII whitespace Python's `int()` and `float()` strip:
 /// space, tab, line feed, carriage return, vertical tab, form feed and the
 /// four separators `\x1c` to `\x1f`.

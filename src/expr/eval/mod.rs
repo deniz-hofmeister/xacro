@@ -3,6 +3,7 @@
 use super::{
     Env, ExprError, MAX_SEQUENCE_LEN, account, builtins,
     parse::{Compare, Container, Expr, Target},
+    step,
     value::{self, Arith, Dict, Seq, Value},
 };
 use crate::{ExpandError, Warning, scope::TableId};
@@ -12,7 +13,9 @@ use std::rc::Rc;
 /// semantics, looking each name up with [`Env::resolve`] first and among the global
 /// names when it finds none, given the name and the number of operations
 /// enclosing it. Each string, list, tuple or dict an operation builds is
-/// accounted for with [`Env::produced`].
+/// accounted for with [`Env::produced`], and so is, as one value slot
+/// (see [`step`]), each comprehension iteration and each pair of elements
+/// a comparison or `in` compares.
 /// `and` and `or` return one of their operands and evaluate the right one
 /// only when it decides the result; `not` returns a bool; a comparison chain
 /// evaluates each operand at most once and stops at the first false link;
@@ -151,6 +154,25 @@ fn call(
     env: &mut dyn Env,
 ) -> Result<Value, ExprError> {
     let callee = eval(function, nesting, env)?;
+    match arguments(args, keywords, nesting, env) {
+        Ok((values, named)) => builtins::call(&callee, &values, &named, env),
+        Err(error) => Err(error),
+    }
+}
+
+/// The values of a call's positional arguments, in order, and of its
+/// keyword arguments, each with its name.
+type ArgumentValues<'k> = (Vec<Value>, Vec<(&'k str, Value)>);
+
+/// The values of the positional arguments `args` and of the keyword
+/// arguments `keywords` of a call, each with its name; apart from [`call`]
+/// to keep its temporaries off the recursion.
+fn arguments<'k>(
+    args: &[Expr],
+    keywords: &'k [(String, Expr)],
+    nesting: usize,
+    env: &mut dyn Env,
+) -> Result<ArgumentValues<'k>, ExprError> {
     let mut values = Vec::with_capacity(args.len());
     for arg in args {
         values.push(eval(arg, nesting, env)?);
@@ -159,7 +181,7 @@ fn call(
     for (name, arg) in keywords {
         named.push((name.as_str(), eval(arg, nesting, env)?));
     }
-    builtins::call(&callee, &values, &named, env)
+    Ok((values, named))
 }
 
 /// A subscript, slice, display or comprehension; apart from [`eval`] to
@@ -205,7 +227,7 @@ fn subscript(
 ) -> Result<Value, ExprError> {
     let container = eval(value, nesting, env)?;
     let index = eval(index, nesting, env)?;
-    value::subscript(&container, &index)
+    value::subscript(&container, &index, &mut || step(env))
 }
 
 /// `value[lower:upper:step]`, a missing bound being `None`.
@@ -259,10 +281,12 @@ fn dict(
         let key = eval(key, nesting, env)?;
         values.push((key, eval(value, nesting, env)?));
     }
-    account(env, Value::Dict(Rc::new(Dict::new(values)?)))
+    let dict = Dict::new(values, &mut || step(env))?;
+    account(env, Value::Dict(Rc::new(dict)))
 }
 
-/// `[element for target in iterable if condition]`.
+/// `[element for target in iterable if condition]`, accounting for each
+/// iteration with [`step`], whether or not it gives an element.
 fn comprehension(
     element: &Expr,
     target: &Target,
@@ -271,23 +295,101 @@ fn comprehension(
     nesting: usize,
     env: &mut dyn Env,
 ) -> Result<Value, ExprError> {
-    let iterable = eval(iterable, nesting, env)?;
-    let mut items = Vec::new();
-    for value in value::iterate(&iterable)? {
-        let mut scope = Bound {
-            names: bind(target, value)?,
-            outer: &mut *env,
-        };
-        if let Some(condition) = condition {
-            if !eval(condition, nesting, &mut scope)?.truth()? {
-                continue;
+    let clauses = Clauses {
+        element,
+        target,
+        condition,
+        nesting,
+    };
+    match eval(iterable, nesting, env) {
+        Ok(iterable) => match value::iterate(&iterable) {
+            Ok(values) => clauses.apply(values, env),
+            Err(error) => Err(error),
+        },
+        Err(error) => Err(error),
+    }
+}
+
+/// The clauses of a comprehension that each value of its iterable passes
+/// through.
+struct Clauses<'e> {
+    /// The expression giving each element.
+    element: &'e Expr,
+    /// The names each value is bound to.
+    target: &'e Target,
+    /// The condition a value must meet to give an element, if any.
+    condition: Option<&'e Expr>,
+    /// The operations enclosing the comprehension.
+    nesting: usize,
+}
+
+impl Clauses<'_> {
+    /// The list of the elements `values` give.
+    fn apply(
+        &self,
+        values: impl Iterator<Item = Value>,
+        env: &mut dyn Env,
+    ) -> Result<Value, ExprError> {
+        let mut items = Vec::new();
+        for value in values {
+            let result = match self.scope(value, env) {
+                Ok(mut scope) => self.element(&mut scope, &mut items),
+                Err(error) => Err(error),
+            };
+            result?;
+        }
+        list(items, env)
+    }
+
+    /// The scope binding the target to `value` over `env`, after
+    /// accounting for the iteration with [`step`].
+    fn scope<'s>(
+        &self,
+        value: Value,
+        env: &'s mut dyn Env,
+    ) -> Result<Bound<'s>, ExprError>
+    where
+        Self: 's,
+    {
+        step(env)?;
+        Ok(Bound {
+            names: bind(self.target, value)?,
+            outer: env,
+        })
+    }
+
+    /// Pushes the element `scope` gives onto `items` if it meets the
+    /// condition there.
+    fn element(
+        &self,
+        scope: &mut Bound<'_>,
+        items: &mut Vec<Value>,
+    ) -> Result<(), ExprError> {
+        if let Some(condition) = self.condition {
+            match eval(condition, self.nesting, scope).and_then(|value| value.truth()) {
+                Ok(true) => {}
+                Ok(false) => return Ok(()),
+                Err(error) => return Err(error),
             }
         }
         if items.len() == MAX_SEQUENCE_LEN {
             return Err(ExprError::SequenceLimit);
         }
-        items.push(eval(element, nesting, &mut scope)?);
+        match eval(self.element, self.nesting, scope) {
+            Ok(item) => {
+                items.push(item);
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
     }
+}
+
+/// The list of `items`, accounted for with [`Env::produced`].
+fn list(
+    items: Vec<Value>,
+    env: &mut dyn Env,
+) -> Result<Value, ExprError> {
     account(env, Value::List(Rc::new(Seq::new(items)?)))
 }
 
@@ -450,7 +552,7 @@ fn comparison(
     let mut left = eval(first, nesting, env)?;
     for (op, right) in rest {
         let right = eval(right, nesting, env)?;
-        if !compare(*op, &left, &right)? {
+        if !compare(*op, &left, &right, env)? {
             return Ok(Value::Bool(false));
         }
         left = right;
@@ -473,18 +575,21 @@ fn ternary(
     }
 }
 
-/// `left op right` for one link of a comparison chain.
+/// `left op right` for one link of a comparison chain, accounting for each
+/// pair of elements it compares with [`step`].
 fn compare(
     op: Compare,
     left: &Value,
     right: &Value,
+    env: &mut dyn Env,
 ) -> Result<bool, ExprError> {
+    let step = &mut || step(env);
     match op {
-        Compare::Eq => value::equals(left, right),
-        Compare::Ne => value::equals(left, right).map(|equal| !equal),
-        Compare::Order(order) => value::order(order, left, right),
-        Compare::In => value::contains(left, right),
-        Compare::NotIn => value::contains(left, right).map(|found| !found),
+        Compare::Eq => value::equals(left, right, step),
+        Compare::Ne => value::equals(left, right, step).map(|equal| !equal),
+        Compare::Order(order) => value::order(order, left, right, step),
+        Compare::In => value::contains(left, right, step),
+        Compare::NotIn => value::contains(left, right, step).map(|found| !found),
         // The parser admits only `None` as the right operand, and `None` is
         // a single object, so identity is being `None` too.
         Compare::Is => Ok(*left == Value::None),

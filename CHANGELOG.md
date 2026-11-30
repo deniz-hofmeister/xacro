@@ -10,10 +10,12 @@ Releases up to and including 0.1.3 predate this file.
 
 The processing core is being rewritten: expansion is a single in-order pass
 over the crate's own XML document model. Every name in a `${…}`
-expression that no property defines, other than `len`, `dict` and the
-`xacro` module and its functions `arg`, `abs_filename`, `message`,
-`warning`, `error`, `fatal` and `print_location`, is reported as undefined
-or unsupported, until its feature lands.
+expression that no property defines, other than `len`, `dict`, `str`,
+`int`, `float`, `round`, the `math` module and its members (also as bare
+names), `python.str`, `python.int`, `python.ord`, and the `xacro` module
+and its functions `arg`, `abs_filename`, `message`, `warning`, `error`,
+`fatal`, `print_location` and `tokenize`, is reported as undefined or
+unsupported, until its feature lands.
 
 ### Breaking
 
@@ -39,8 +41,11 @@ or unsupported, until its feature lands.
 - **Silent:** a bool becoming text is written `true` / `false`, where
   upstream xacro writes `True` / `False`.
 - **Silent:** a float becoming text is written as Python's `repr`
-  (`21.0`, `1e-05`, `0.30000000000000004`); float `**` is computed with the
-  `libm` crate, so it can differ from Python on glibc in the last digit.
+  (`21.0`, `1e-05`, `0.30000000000000004`); float `**` and the
+  transcendental `math` functions are computed with the `libm` crate, so
+  they can differ from Python on glibc in the last digit (`exp(1)` is
+  `2.7182818284590455` where glibc gives `2.718281828459045`); `x**2`
+  equals the correctly rounded `x*x`.
 - Property definitions that upstream xacro accepts silently or with a
   printed warning are errors: removing a property the current scope does
   not define (upstream removes it from enclosing scopes, warns for a
@@ -143,9 +148,52 @@ or unsupported, until its feature lands.
 - `xacro.error(…)` stops expansion with `ExpandError::UserError`, where
   upstream xacro prints the message and goes on, writing a document that
   lacks whatever the call guarded.
+- Conversions and math that upstream xacro computes with Python are
+  errors where Python's answer cannot be written exactly or depends on
+  Python itself: `math.inf` and `math.nan` (and bare `inf`, `nan`), and a
+  `float('inf')` or `float('nan')`, which no robot description can hold
+  (`UnrepresentableLiteral`); `round(x, n)` with a negative `n`;
+  `int(x, base)`; `str(None)`; `int()` and `float()` of text that is not
+  an ASCII decimal number (Python also reads non-ASCII digits and
+  whitespace); results beyond 64-bit ints or finite floats; and a
+  `xacro.tokenize` separator that is empty or holds `\ ] [ ^ -`, which
+  upstream pastes into a regular expression. `python.*` other than
+  `python.str`, `python.int` and `python.ord` is unsupported.
+- **Silent:** `math.fsum` and `math.sumprod` round the exact sum, also
+  where an intermediate sum would overflow (upstream raises
+  `OverflowError`), and `math.hypot` and `math.dist` are correctly
+  rounded, where CPython's are within one unit in the last place and,
+  per its source comments, usually correctly rounded, so a rare result
+  may differ in its last digit.
 
 ### Added
 
+- `str(x)`, `int(x)`, `float(x)` and `round(x[, n])`, also as
+  `python.str` and `python.int`, and `python.ord(c)`, with Python's
+  semantics: `str` writes a value as output does, `int` truncates a float
+  and reads decimal text with surrounding whitespace and underscores
+  between digits, `float` converts exactly, and `round` rounds half to
+  even, to an int without `n` and to the float nearest the decimal
+  rounding with it (`round(2.675, 2)` is `2.67`, as the float lies below
+  2.675).
+- The whole `math` module, as `math.name` and as a bare name as upstream
+  exposes it: the constants `pi`, `e` and `tau`, and every function of
+  Python 3.12's `math` (`sin`, `atan2`, `sqrt`, `radians`, `floor`,
+  `fsum`, `isclose`, `comb`, `gcd`, `nextafter`, …). Transcendental
+  functions use `libm`; the others, `hypot` and `dist` included, are
+  correctly rounded or exact. Arguments outside a
+  function's domain are `DomainError` (`sqrt(-1)`, `log(0)`, `asin(2)`,
+  `gamma(0)`), results beyond the finite floats or 64-bit ints `Overflow`.
+- `xacro.tokenize(s, sep=',; ', skip_empty=True)`: the pieces of `s`
+  between any characters of `sep`, without the empty ones unless
+  `skip_empty` is false.
+- The 256 MiB an expansion may produce also bound work that builds
+  nothing: each list comprehension iteration and each pair of elements
+  compared by container equality, ordering, `in` and dict key lookup
+  counts 24 bytes, so a comprehension whose filter is always false, or a
+  comparison of equal containers that share their elements internally but
+  not with each other, ends with `SizeLimit` instead of running for
+  hours.
 - `xacro:include` with `filename` (evaluated; a relative path is joined,
   as text and without normalising, to the directory of the file being
   expanded, the call site's inside a macro, `.` for `process_str`, whose
@@ -246,7 +294,8 @@ or unsupported, until its feature lands.
   outside the supported subset. Expressions nest at most 64 levels, where
   each operator of a chain such as `1+1+…+1` counts as one level, so such a
   chain takes at most 65 operands; strings hold at most 16 MiB.
-- The `libm` dependency, which makes float `**` independent of the host.
+- The `libm` dependency, which makes float `**` and the `math` functions
+  independent of the host.
 - `$(arg name)`, `$(find package)` and `$(cwd)` substitution.
   `Warning::UnusedArgument` reports arguments that the document neither
   declares with `xacro:arg` nor reads.

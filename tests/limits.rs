@@ -622,3 +622,83 @@ fn includes_nested_beyond_the_limit_are_an_error() {
         "{err:?}"
     );
 }
+
+/// [`the_costliest_lazy_chain_at_the_limit_resolves_in_the_deepest_content`]
+/// with `innermost` as the expression at the bottom of the chain, whose
+/// text names an argument defined as 7.
+fn costliest_chain_ending_in(innermost: &str) -> Result<Expansion, XacroError> {
+    let mut options = XacroOptions::without_environment();
+    options.insert_arg("7", "7");
+    options.insert_arg(format!("{}'a'{}", "[".repeat(64), "]".repeat(64)), "7");
+    let properties = lazy_properties(159, through_arg, &format!("${{{innermost}}}"));
+    let source = xacro(&format!(
+        "{properties}{}",
+        nested_blocks(511, "a$(arg ${p159})")
+    ));
+    expand_small_stack_with(source, options)
+}
+
+#[test]
+fn the_deepest_brackets_at_the_bottom_of_the_costliest_chain_fit_the_stack() {
+    // Nested parentheses, calls, comprehensions (as the element and as the
+    // iterable) and subscripts, each the deepest an expression may nest, at
+    // the bottom of the costliest lazy chain in the deepest content: at most
+    // about 1.64 MiB of stack in a debug build, for the comprehensions
+    // nested as the iterable.
+    for innermost in [
+        format!("{}7{}", "(".repeat(64), ")".repeat(64)),
+        format!("{}7{}", "int(".repeat(64), ")".repeat(64)),
+        nested_comprehensions(64).replace('x', "c"),
+        format!("{}'7'{}[0]", "[c for c in ".repeat(63), "]".repeat(63)),
+        format!("[7][{}0{}]", "[0][".repeat(62), "]".repeat(62)),
+        format!("{}7{}", "0+(".repeat(63), ")".repeat(63)),
+    ] {
+        let expansion = costliest_chain_ending_in(&innermost).unwrap();
+        assert!(expansion.xml().contains("<a>a7</a>"), "{innermost}");
+    }
+}
+
+/// Properties `l` and `m`, each a list nested 63 deep whose every level
+/// holds the one below twice, built separately so that they are equal but
+/// share no element: walked element by element, comparing them takes 2⁶³
+/// steps.
+fn doubled_lists() -> String {
+    ["l", "m"]
+        .map(|name| {
+            let first =
+                format!(r#"<xacro:property name="{name}" value="${{[0]}}" lazy_eval="false"/>"#);
+            let again = format!(
+                r#"<xacro:property name="{name}" value="${{[{name}, {name}]}}" lazy_eval="false"/>"#
+            );
+            format!("{first}{}", again.repeat(62))
+        })
+        .concat()
+}
+
+#[test]
+fn comparing_containers_counts_against_the_produced_budget() {
+    // Each pair of elements compared counts one value slot of the 256 MiB
+    // budget, so each of these ends after about eleven million pairs.
+    for comparison in ["l == m", "[l] &lt;= [m]", "m in [0, l]"] {
+        let source = xacro(&format!("{}<b c=\"${{{comparison}}}\"/>", doubled_lists()));
+        let err = expand_small_stack(source).unwrap_err();
+        assert!(
+            matches!(err.error, ExpandError::SizeLimit { limit, .. } if limit == 256 << 20),
+            "{comparison}: {err:?}"
+        );
+    }
+}
+
+#[test]
+fn comprehension_iterations_count_against_the_produced_budget() {
+    // Nothing is built while the filters are false; each iteration counts
+    // one value slot, so this ends after about eleven million of the 10¹⁰.
+    let source = "[0 for a in s if [0 for b in s if 0]]";
+    let property = r#"<xacro:property name="s" value="${[0] * 100000}"/>"#;
+    let err =
+        expand_small_stack(xacro(&format!("{property}<b c=\"${{{source}}}\"/>"))).unwrap_err();
+    assert!(
+        matches!(err.error, ExpandError::SizeLimit { limit, .. } if limit == 256 << 20),
+        "{err:?}"
+    );
+}

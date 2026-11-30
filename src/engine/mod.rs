@@ -71,10 +71,20 @@ pub(crate) const MAX_NODES: usize = 4_194_304;
 
 /// Most bytes of text one expansion may produce, counted as it is
 /// produced: every evaluated attribute value and text node, every string
-/// joined from several pieces or built by an expression, the text of every
+/// joined from several pieces or built by an expression, the element slots
+/// of every list, tuple or dict an expression builds, the text of every
 /// node copied from a macro body or block, and every diagnostic with its
 /// location. Freed text is not given back, so this also bounds the text
 /// alive at once.
+///
+/// It also bounds the work of expressions that build nothing: each
+/// iteration of a list comprehension, and each pair of elements that
+/// container equality, ordering, `in` and dict key lookup compare, counts
+/// one value slot (24 bytes on 64-bit targets), so an expansion takes at
+/// most about eleven million such steps. A comprehension whose filter is
+/// always false, or a comparison of two equal containers that share their
+/// elements internally but not with each other, ends with
+/// [`ExpandError::SizeLimit`] instead of running for hours.
 pub(crate) const MAX_PRODUCED_BYTES: usize = 256 << 20;
 
 /// Expands the file at `path`; see [`process_file`](crate::process_file).

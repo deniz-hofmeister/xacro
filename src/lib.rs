@@ -7,7 +7,8 @@
 //! and `$(env)` / `$(optenv)` from the variables the options provide are
 //! substituted, and `${…}` expressions over numbers, strings, bools and
 //! `None` are evaluated with Python's semantics (bools are written `true` /
-//! `false`, floats as Python's `repr`), `xacro.arg(name)` and
+//! `false`, floats as Python's `repr`), `str`, `int`, `float`, `round`,
+//! the `math` module, `xacro.tokenize(s)`, `xacro.arg(name)` and
 //! `xacro.abs_filename(spec)` included; `xacro.message`, `xacro.warning`
 //! and `xacro.print_location` are returned as diagnostics, and
 //! `xacro.error` and `xacro.fatal` stop expansion.

@@ -3,19 +3,26 @@
 
 use super::{
     Env, ExprError, MAX_SEQUENCE_LEN, account,
-    format::text,
-    value::{Dict, Seq, Value, check_size},
+    format::{repr, text},
+    math::{self, Function},
+    step,
+    value::{Dict, Finite, Seq, Value, check_size, exact_f64},
 };
-use crate::Warning;
+use crate::{Warning, literal};
 use std::rc::Rc;
 
 /// A module an expression can name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Module {
     /// `xacro`, whose members this crate implements are `arg`,
-    /// `abs_filename`, `message`, `warning`, `error`, `fatal` and
-    /// `print_location`.
+    /// `abs_filename`, `message`, `warning`, `error`, `fatal`,
+    /// `print_location` and `tokenize`.
     Xacro,
+    /// `python`, whose members this crate implements are `str`, `int` and
+    /// `ord`.
+    Python,
+    /// `math`, with every member but `inf` and `nan`.
+    Math,
 }
 
 impl Module {
@@ -23,8 +30,8 @@ impl Module {
     ///
     /// # Errors
     ///
-    /// [`ExprError::Unsupported`] for every name but those [`Module::Xacro`]
-    /// lists.
+    /// [`ExprError::Unsupported`] for every name but those the module's
+    /// variant lists.
     pub(crate) fn member(
         self,
         name: &str,
@@ -37,13 +44,30 @@ impl Module {
             (Self::Xacro, "error") => Builtin::Error,
             (Self::Xacro, "fatal") => Builtin::Fatal,
             (Self::Xacro, "print_location") => Builtin::PrintLocation,
-            (Self::Xacro, _) => {
-                return Err(ExprError::Unsupported {
-                    construct: format!("name xacro.{name}"),
+            (Self::Xacro, "tokenize") => Builtin::Tokenize,
+            (Self::Python, "str") => Builtin::Str,
+            (Self::Python, "int") => Builtin::Int,
+            (Self::Python, "ord") => Builtin::Ord,
+            (Self::Math, _) => {
+                return math::member(name).ok_or_else(|| ExprError::Unsupported {
+                    construct: format!("name math.{name}"),
                 });
             }
+            (Self::Xacro, _) => return Err(unsupported_member("xacro", name)),
+            (Self::Python, _) => return Err(unsupported_member("python", name)),
         };
         Ok(Value::Builtin(builtin))
+    }
+}
+
+/// The error of reading the member `name` of the module `module`, which
+/// this crate does not implement.
+fn unsupported_member(
+    module: &str,
+    name: &str,
+) -> ExprError {
+    ExprError::Unsupported {
+        construct: format!("name {module}.{name}"),
     }
 }
 
@@ -54,6 +78,18 @@ pub(crate) enum Builtin {
     Len,
     /// `dict(k=v, …)`: a dict of the keyword arguments.
     Dict,
+    /// `str(x)`, also `python.str`: the text of `x`.
+    Str,
+    /// `int(x)`, also `python.int`: `x` as an int.
+    Int,
+    /// `float(x)`: `x` as a float.
+    Float,
+    /// `round(x[, n])`: `x` rounded half to even, `n` by position only.
+    Round,
+    /// `python.ord(c)`: the code point of a one-character string.
+    Ord,
+    /// A function of the `math` module.
+    Math(Function),
     /// `xacro.arg(name)`: the text of the argument `name`.
     Arg,
     /// `xacro.abs_filename(spec)`: `spec` resolved against the directory of
@@ -72,6 +108,9 @@ pub(crate) enum Builtin {
     Fatal,
     /// `xacro.print_location()`: a [`Warning::PrintLocation`].
     PrintLocation,
+    /// `xacro.tokenize(s, sep=',; ', skip_empty=True)`: the pieces of `s`
+    /// between separator characters.
+    Tokenize,
 }
 
 impl Builtin {
@@ -80,6 +119,12 @@ impl Builtin {
         match self {
             Self::Len => "len",
             Self::Dict => "dict",
+            Self::Str => "str",
+            Self::Int => "int",
+            Self::Float => "float",
+            Self::Round => "round",
+            Self::Ord => "python.ord",
+            Self::Math(function) => function.name(),
             Self::Arg => "xacro.arg",
             Self::AbsFilename => "xacro.abs_filename",
             Self::Message => "xacro.message",
@@ -87,6 +132,7 @@ impl Builtin {
             Self::Error => "xacro.error",
             Self::Fatal => "xacro.fatal",
             Self::PrintLocation => "xacro.print_location",
+            Self::Tokenize => "xacro.tokenize",
         }
     }
 }
@@ -154,13 +200,26 @@ pub(crate) fn is_space(c: char) -> bool {
 
 /// Calls `callee` with the positional arguments `args` and the keyword
 /// arguments `keywords`, each a name and a value, in order. Only `dict`,
-/// `str.split` and the `print_location` keyword of `xacro.message`,
-/// `xacro.warning`, `xacro.error` and `xacro.print_location` take keyword
-/// arguments.
+/// `str.split`, `xacro.tokenize`, the `print_location` keyword of
+/// `xacro.message`, `xacro.warning`, `xacro.error` and
+/// `xacro.print_location`, and the `math` functions [`math::call`] names
+/// take keyword arguments.
 ///
 /// `len(x)` is the number of characters of a string or elements of a list,
 /// tuple or dict. `dict(k=v, …)` is a dict of its keyword arguments, keys
 /// being their names, in order.
+///
+/// `str(x)` (also `python.str`) is the text of `x` as output writes it,
+/// `str()` the empty string. `int(x)` (also `python.int`) is an int
+/// itself, a bool 0 or 1, a float truncated towards zero, and a string as
+/// [`literal::int_text`] reads it; `float(x)` is a number as a float,
+/// exactly, and a string as [`literal::float_text`] reads it; `int()` and
+/// `float()` are zero. `round(x)` is the int nearest the float `x`, an
+/// exact half going to the even one; `round(x, n)` with `n` from 0 is the
+/// float nearest to `x` written with `n` decimals, again ties to even; an
+/// int or bool `x` is the int itself either way. `python.ord(c)` is the
+/// code point of the one-character string `c`. The functions of `math` are
+/// those of [`math::call`].
 ///
 /// `xacro.arg(name)` is the argument's value as a string, unconverted,
 /// which [`Env::arg`] reads and marks used; `xacro.abs_filename(spec)` is
@@ -175,6 +234,9 @@ pub(crate) fn is_space(c: char) -> bool {
 /// [`Warning::PrintLocation`] if the truth of its `print_location`
 /// argument holds, which is false by default for `message` and
 /// `print_location` and true for `warning`.
+/// `xacro.tokenize(s, sep=',; ', skip_empty=True)` is the list of the
+/// pieces of the string `s` between any two characters of the string
+/// `sep`, without the empty ones if the truth of `skip_empty` holds.
 ///
 /// The methods follow Python: `s.lower()` is the lowercase of `s`;
 /// `s.split(sep=None, maxsplit=-1)` the pieces of `s` between occurrences
@@ -185,8 +247,9 @@ pub(crate) fn is_space(c: char) -> bool {
 /// `prefix`; `s.rstrip(chars=None)` `s` without the trailing characters
 /// that are in the string `chars`, or whitespace when `chars` is `None`;
 /// and `d.get(key, default=None)` the value of `key` in `d`, else
-/// `default`. Each string, list or dict a method or `dict` builds, and the
-/// text a split reads, is accounted for with [`Env::produced`].
+/// `default`. Each string, list or dict a method, `str`, `dict` or
+/// `xacro.tokenize` builds, and the text a split or tokenize reads, is
+/// accounted for with [`Env::produced`].
 ///
 /// # Errors
 ///
@@ -196,15 +259,24 @@ pub(crate) fn is_space(c: char) -> bool {
 ///   method, for a wrong number of arguments, a keyword argument the
 ///   function does not take, an argument given both by position and by
 ///   keyword, an argument of a type the function does not take (`len` of
-///   an int, a non-string `xacro.arg`, an int `sep`, a bool `maxsplit`, …)
+///   an int, a non-string `xacro.arg`, an int `sep`, a bool `maxsplit`, a
+///   float `ndigits`, …), a string that `int` or `float` does not read,
 ///   and an unhashable key of `dict.get`;
 /// - [`ExprError::Unsupported`] for a positional argument of `dict`, the
-///   start and end arguments of `str.startswith`, and the keyword arguments
-///   `file`, `alt_text` and `color` of the message functions;
-/// - [`ExprError::Domain`] for an empty `sep`;
-/// - [`ExprError::SequenceLimit`] for a split into more than
+///   base argument of `int`, a negative `ndigits` of `round`, a `sep` of
+///   `xacro.tokenize` that is empty or holds one of `\ ] [ ^ -` (which
+///   upstream xacro reads as a regular expression), the start and end
+///   arguments of `str.startswith`, and the keyword arguments `file`,
+///   `alt_text` and `color` of the message functions;
+/// - [`ExprError::Domain`] for an empty `sep` of `str.split`;
+/// - [`ExprError::Overflow`] for an int result beyond `i64` and a float
+///   result from an int beyond ±2⁵³;
+/// - [`ExprError::UnrepresentableLiteral`] for a string that `float` reads
+///   as a value that is not finite (`'inf'`, `'nan'`, `'1e400'`);
+/// - [`ExprError::SequenceLimit`] for a split or tokenize into more than
 ///   [`MAX_SEQUENCE_LEN`] pieces, and [`ExprError::SizeLimit`] for a
 ///   lowercase string beyond [`MAX_STRING_BYTES`](super::MAX_STRING_BYTES);
+/// - those of [`math::call`] for a function of `math`;
 /// - the errors of writing an argument as text, and those of [`Env::arg`],
 ///   [`Env::abs_filename`], [`Env::report`] and [`Env::produced`] as
 ///   [`ExprError::Resolve`].
@@ -249,8 +321,23 @@ fn call_builtin(
                 .iter()
                 .map(|(key, value)| (Value::Str((*key).into()), value.clone()))
                 .collect();
-            account(env, Value::Dict(Rc::new(Dict::new(entries)?)))
+            let dict = Dict::new(entries, &mut || step(env))?;
+            account(env, Value::Dict(Rc::new(dict)))
         }
+        Builtin::Str => {
+            no_keywords(name, keywords)?;
+            match args {
+                [] => Ok(Value::Str("".into())),
+                [value] => account(env, Value::Str(text(value)?.into())),
+                _ => Err(arity(name, args, "at most 1")),
+            }
+        }
+        Builtin::Int | Builtin::Float | Builtin::Round | Builtin::Ord => {
+            no_keywords(name, keywords)?;
+            conversion(builtin, args)
+        }
+        Builtin::Math(function) => math::call(function, args, keywords),
+        Builtin::Tokenize => tokenize(args, keywords, env),
         Builtin::Arg | Builtin::AbsFilename => {
             no_keywords(name, keywords)?;
             path_or_arg(builtin, args, env)
@@ -322,6 +409,206 @@ fn print_location(
         }
     }
     Ok(location)
+}
+
+/// `int`, `float`, `round` or `python.ord` of `args`, as [`call`]
+/// describes.
+fn conversion(
+    builtin: Builtin,
+    args: &[Value],
+) -> Result<Value, ExprError> {
+    let name = builtin.name();
+    match (builtin, args) {
+        (Builtin::Int, []) => Ok(Value::Int(0)),
+        (Builtin::Int, [value]) => int(value),
+        (Builtin::Int, [_, _]) => Err(ExprError::Unsupported {
+            construct: "base argument of int".into(),
+        }),
+        (Builtin::Float, []) => Finite::new(0.0)
+            .map(Value::Float)
+            .ok_or(ExprError::Overflow),
+        (Builtin::Float, [value]) => float(value),
+        (Builtin::Round, [value] | [value, Value::None]) => round(value),
+        (Builtin::Round, [value, digits]) => round_to(value, digits),
+        (Builtin::Ord, [Value::Str(text)]) => {
+            let mut chars = text.chars();
+            match (chars.next(), chars.next()) {
+                (Some(c), None) => Ok(Value::Int(i64::from(u32::from(c)))),
+                _ => Err(ExprError::TypeMismatch {
+                    detail: format!("{name} on a str of {} characters", text.chars().count()),
+                }),
+            }
+        }
+        (Builtin::Ord, [value]) => Err(argument_type(name, value)),
+        (Builtin::Round, _) => Err(arity(name, args, "1 or 2")),
+        (Builtin::Int, _) => Err(arity(name, args, "at most 2")),
+        (Builtin::Float, _) => Err(arity(name, args, "at most 1")),
+        _ => Err(arity(name, args, "1")),
+    }
+}
+
+/// `int(value)`, as [`call`] describes.
+fn int(value: &Value) -> Result<Value, ExprError> {
+    match value {
+        Value::Int(_) => Ok(value.clone()),
+        Value::Bool(b) => Ok(Value::Int(i64::from(*b))),
+        Value::Float(x) => math::to_int(x.get()).map(Value::Int),
+        Value::Str(text) => match literal::int_text(text) {
+            Some(n) => n.map(Value::Int),
+            None => Err(unreadable("int", text)),
+        },
+        _ => Err(argument_type("int", value)),
+    }
+}
+
+/// `float(value)`, as [`call`] describes.
+fn float(value: &Value) -> Result<Value, ExprError> {
+    let x = match value {
+        Value::Float(_) => return Ok(value.clone()),
+        Value::Int(n) => exact_f64(*n)?,
+        Value::Bool(b) => f64::from(u8::from(*b)),
+        Value::Str(text) => {
+            return match literal::float_text(text) {
+                Some(x) => x.map(Value::Float),
+                None => Err(unreadable("float", text)),
+            };
+        }
+        _ => return Err(argument_type("float", value)),
+    };
+    Finite::new(x).map(Value::Float).ok_or(ExprError::Overflow)
+}
+
+/// The error of the conversion `name` of `text`, which it does not read
+/// as a number.
+fn unreadable(
+    name: &str,
+    text: &str,
+) -> ExprError {
+    // A string of up to 16 MiB is not repeated in full.
+    let shown: String = text.chars().take(40).collect();
+    let shown = repr(&Value::Str(shown.into())).unwrap_or_default();
+    ExprError::TypeMismatch {
+        detail: format!("{name} on str {shown}, which is not a decimal number"),
+    }
+}
+
+/// `round(value)`: the int nearest to a float, ties to even; an int or
+/// bool as an int.
+fn round(value: &Value) -> Result<Value, ExprError> {
+    match value {
+        Value::Float(x) => math::to_int(x.get().round_ties_even()).map(Value::Int),
+        _ => int_of_integer("round", value).map(Value::Int),
+    }
+}
+
+/// `round(value, digits)` for a non-negative `digits`: the float nearest
+/// to a float written with `digits` decimals, ties to even; an int or bool
+/// as an int.
+fn round_to(
+    value: &Value,
+    digits: &Value,
+) -> Result<Value, ExprError> {
+    let digits = int_of_integer("round", digits)?;
+    if digits < 0 {
+        return Err(ExprError::Unsupported {
+            construct: "negative ndigits of round".into(),
+        });
+    }
+    let Value::Float(x) = value else {
+        return int_of_integer("round", value).map(Value::Int);
+    };
+    // Rust writes the decimal expansion correctly rounded, ties to even.
+    // From 324 decimals on, the written number is within half the
+    // smallest float spacing of `x` and reads back as `x`.
+    let digits = usize::try_from(digits.min(324)).map_err(|_| ExprError::Overflow)?;
+    let written = format!("{:.digits$}", x.get());
+    written
+        .parse()
+        .ok()
+        .and_then(Finite::new)
+        .map(Value::Float)
+        .ok_or(ExprError::Overflow)
+}
+
+/// The int or bool `value` as an int, for the function `name`.
+fn int_of_integer(
+    name: &str,
+    value: &Value,
+) -> Result<i64, ExprError> {
+    match value {
+        Value::Int(n) => Ok(*n),
+        Value::Bool(b) => Ok(i64::from(*b)),
+        _ => Err(argument_type(name, value)),
+    }
+}
+
+/// `xacro.tokenize(s, sep=',; ', skip_empty=True)`, as [`call`]
+/// describes.
+fn tokenize(
+    args: &[Value],
+    keywords: &[(&str, Value)],
+    env: &mut dyn Env,
+) -> Result<Value, ExprError> {
+    const NAME: &str = "xacro.tokenize";
+    let [sep, skip_empty] = keyword_values(NAME, keywords, ["sep", "skip_empty"])?;
+    let (text, sep, skip_empty) = match args {
+        [text] => (text, sep, skip_empty),
+        [text, by_position] => (text, once(NAME, "sep", by_position, sep)?, skip_empty),
+        [text, sep_by_position, skip_by_position] => (
+            text,
+            once(NAME, "sep", sep_by_position, sep)?,
+            once(NAME, "skip_empty", skip_by_position, skip_empty)?,
+        ),
+        _ => return Err(arity(NAME, args, "1 to 3")),
+    };
+    let Value::Str(text) = text else {
+        return Err(argument_type(NAME, text));
+    };
+    let sep = match sep {
+        None => ",; ",
+        Some(Value::Str(sep)) => sep,
+        Some(other) => return Err(argument_type(NAME, other)),
+    };
+    if sep.is_empty() || sep.contains(['\\', ']', '[', '^', '-']) {
+        return Err(ExprError::Unsupported {
+            construct: format!("separator {} of {NAME}", repr(&Value::Str(sep.into()))?),
+        });
+    }
+    let skip_empty = match skip_empty {
+        None => true,
+        Some(value) => value.truth()?,
+    };
+    // One piece more than a list may hold is enough to fail.
+    let items = text
+        .split(|c| sep.contains(c))
+        .filter(|piece| !skip_empty || !piece.is_empty())
+        .take(MAX_SEQUENCE_LEN + 1)
+        .map(|piece| Value::Str(piece.into()))
+        .collect();
+    if let Err(error) = env.produced(text.len()) {
+        return Err(ExprError::Resolve(Box::new(error)));
+    }
+    account(env, Value::List(Rc::new(Seq::new(items)?)))
+}
+
+/// The argument `param` of the function `name`, given by position as
+/// `by_position` and perhaps by keyword as `by_keyword`.
+///
+/// # Errors
+///
+/// [`ExprError::TypeMismatch`] when it is given both ways.
+fn once<'v>(
+    name: &str,
+    param: &str,
+    by_position: &'v Value,
+    by_keyword: Option<&'v Value>,
+) -> Result<Option<&'v Value>, ExprError> {
+    match by_keyword {
+        None => Ok(Some(by_position)),
+        Some(_) => Err(ExprError::TypeMismatch {
+            detail: format!("{name} with argument {param} given twice"),
+        }),
+    }
 }
 
 /// `len(value)`, as [`call`] describes.
@@ -412,8 +699,11 @@ fn call_method(
         // The value is shared, not built, so it is not accounted for again.
         Method::Get(dict) => {
             return match args {
-                [key] => Ok(dict.get(key)?.cloned().unwrap_or(Value::None)),
-                [key, default] => Ok(dict.get(key)?.unwrap_or(default).clone()),
+                [key] => Ok(dict
+                    .get(key, &mut || step(env))?
+                    .cloned()
+                    .unwrap_or(Value::None)),
+                [key, default] => Ok(dict.get(key, &mut || step(env))?.unwrap_or(default).clone()),
                 _ => Err(arity(name, args, "1 or 2")),
             };
         }
@@ -566,7 +856,7 @@ fn report(
 
 /// The error of calling the function `name` with `args`, which it does
 /// not take `expected` of.
-fn arity(
+pub(super) fn arity(
     name: &str,
     args: &[Value],
     expected: &str,
@@ -578,7 +868,7 @@ fn arity(
 
 /// The error of passing the function `name` an argument of `value`'s type,
 /// which it does not take.
-fn argument_type(
+pub(super) fn argument_type(
     name: &str,
     value: &Value,
 ) -> ExprError {
@@ -589,7 +879,7 @@ fn argument_type(
 
 /// [`ExprError::TypeMismatch`] for the first of `keywords`, none of which
 /// the function `name` takes.
-fn no_keywords(
+pub(super) fn no_keywords(
     name: &str,
     keywords: &[(&str, Value)],
 ) -> Result<(), ExprError> {
@@ -597,6 +887,32 @@ fn no_keywords(
         Some((keyword, _)) => Err(unexpected_keyword(name, keyword)),
         None => Ok(()),
     }
+}
+
+/// The values of the keyword arguments `keywords` of the function `name`,
+/// each in the slot of its name among `names`, the keyword arguments the
+/// function takes.
+///
+/// # Errors
+///
+/// [`ExprError::TypeMismatch`] for a keyword argument not among `names`.
+pub(super) fn keyword_values<'v, const N: usize>(
+    name: &str,
+    keywords: &'v [(&str, Value)],
+    names: [&str; N],
+) -> Result<[Option<&'v Value>; N], ExprError> {
+    let mut values = [None; N];
+    for (keyword, value) in keywords {
+        let slot = names
+            .iter()
+            .position(|known| known == keyword)
+            .and_then(|index| values.get_mut(index));
+        match slot {
+            Some(slot) => *slot = Some(value),
+            None => return Err(unexpected_keyword(name, keyword)),
+        }
+    }
+    Ok(values)
 }
 
 /// The error of passing the function `name` the keyword argument `keyword`,
@@ -708,23 +1024,38 @@ pub(crate) fn is_upstream_global(name: &str) -> bool {
     UPSTREAM_GLOBALS.contains(&name)
 }
 
-/// Resolves the global `name`: `xacro` is the [`Module::Xacro`] module,
-/// `len` and `dict` are [`Builtin::Len`] and [`Builtin::Dict`].
+/// Resolves the global `name`: `xacro`, `python` and `math` are the
+/// modules of [`Module`]; `len`, `dict`, `str`, `int`, `float` and `round`
+/// the functions of [`Builtin`]; and every member of `math` (see
+/// [`math::member`]) is also a bare name.
 ///
 /// # Errors
 ///
 /// [`ExprError::Unsupported`] for any other name in [`UPSTREAM_GLOBALS`],
-/// and [`ExprError::UndefinedName`] for a name not in it.
+/// `inf` and `nan` among them, and [`ExprError::UndefinedName`] for a name
+/// not in it.
 pub(crate) fn lookup(name: &str) -> Result<Value, ExprError> {
-    match name {
-        "xacro" => Ok(Value::Module(Module::Xacro)),
-        "len" => Ok(Value::Builtin(Builtin::Len)),
-        "dict" => Ok(Value::Builtin(Builtin::Dict)),
-        _ if is_upstream_global(name) => Err(ExprError::Unsupported {
-            construct: format!("name {name}"),
-        }),
-        _ => Err(ExprError::UndefinedName { name: name.into() }),
-    }
+    let builtin = match name {
+        "xacro" => return Ok(Value::Module(Module::Xacro)),
+        "python" => return Ok(Value::Module(Module::Python)),
+        "math" => return Ok(Value::Module(Module::Math)),
+        "len" => Builtin::Len,
+        "dict" => Builtin::Dict,
+        "str" => Builtin::Str,
+        "int" => Builtin::Int,
+        "float" => Builtin::Float,
+        "round" => Builtin::Round,
+        _ => {
+            return match math::member(name) {
+                Some(value) => Ok(value),
+                None if is_upstream_global(name) => Err(ExprError::Unsupported {
+                    construct: format!("name {name}"),
+                }),
+                None => Err(ExprError::UndefinedName { name: name.into() }),
+            };
+        }
+    };
+    Ok(Value::Builtin(builtin))
 }
 
 #[cfg(test)]

@@ -276,10 +276,10 @@ fn xacro_arg_of_an_undefined_argument_is_an_error() {
 #[test]
 fn other_xacro_members_are_unsupported() {
     assert_eq!(
-        expand(r#"<b v="${xacro.tokenize('a b')}"/>"#, &[]),
+        expand(r#"<b v="${xacro.dotify('a b')}"/>"#, &[]),
         Err(ExpandError::UnsupportedConstruct {
-            expr: "xacro.tokenize('a b')".into(),
-            construct: "name xacro.tokenize".into(),
+            expr: "xacro.dotify('a b')".into(),
+            construct: "name xacro.dotify".into(),
         })
     );
 }

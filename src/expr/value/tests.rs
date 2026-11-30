@@ -57,7 +57,10 @@ fn truth_follows_python() {
             Value::Tuple(Rc::new(Seq::new(vec![Value::None]).unwrap())),
             true,
         ),
-        (Value::Dict(Rc::new(Dict::new(vec![]).unwrap())), false),
+        (
+            Value::Dict(Rc::new(Dict::new(vec![], &mut || Ok(())).unwrap())),
+            false,
+        ),
     ] {
         assert_eq!(value.truth(), Ok(truth), "{value:?}");
     }

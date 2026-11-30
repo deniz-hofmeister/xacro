@@ -13,7 +13,7 @@ include = ["/src", "/Cargo.toml", "/README.md", "/CHANGELOG.md", "/LICENSE"]
 xml = "1.4.0"
 # Derives `Display` and `Error` for the public error types.
 thiserror = "2.0.21"
-# Host-independent math for float `**` (and `math.*` later): std documents
+# Host-independent math for float `**` and the `math` functions: std documents
 # the precision of its transcendental functions as unspecified.
 libm = { version = "0.2.16", default-features = false }
 

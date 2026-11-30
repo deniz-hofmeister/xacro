@@ -209,6 +209,7 @@ fn argument_use_is_tracked_per_expansion() {
 }
 
 mod args;
+mod builtins;
 mod comments;
 mod conditional;
 mod element;

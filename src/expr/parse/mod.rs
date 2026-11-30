@@ -251,6 +251,48 @@ impl Parsed {
     }
 }
 
+/// The arguments of a call, as [`Parser::argument`] collects them.
+struct Arguments<'a> {
+    /// The index of the call's opening parenthesis.
+    open: usize,
+    /// The height of the highest argument, or of the function.
+    operands: usize,
+    /// The positional arguments, in order.
+    positional: Vec<Expr>,
+    /// The keyword arguments, each a name and its value, in order.
+    keywords: Vec<(String, Expr)>,
+    /// The keyword names given so far.
+    seen: BTreeSet<&'a str>,
+}
+
+/// The binary operator levels of [`Parser::binary`], loosest first. A
+/// prefix `not` binds as tightly as a comparison: its operand and that of
+/// `and` are parsed from [`Level::Comparison`] on, where a `not` may start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Level {
+    /// `or`
+    Or,
+    /// `and`
+    And,
+    /// The comparison operators, and a prefix `not`.
+    Comparison,
+    /// `+` and `-`
+    Sum,
+    /// `*`, `/`, `//` and `%`
+    Term,
+}
+
+/// A grammar rule [`Parser::nested`] parses one nesting level deeper.
+#[derive(Debug, Clone, Copy)]
+enum Rule {
+    /// `expr`, the whole grammar.
+    Expr,
+    /// The binary operators binding at least as tightly as the level.
+    Binary(Level),
+    /// `factor`: a unary operator's operand or a `**` exponent.
+    Factor,
+}
+
 /// An [`ExprError::Unsupported`] naming `construct`.
 fn unsupported(construct: &str) -> ExprError {
     ExprError::Unsupported {
@@ -275,10 +317,67 @@ fn arith(
     )
 }
 
+/// The operation of `level` on `left` and `right`: the arithmetic `op`,
+/// or `or` or `and` when there is none.
+fn operation_node(
+    left: Parsed,
+    op: Option<Arith>,
+    level: Level,
+    right: Parsed,
+) -> Result<Parsed, ExprError> {
+    if let Some(op) = op {
+        return arith(op, left, right);
+    }
+    let operands = left.height.max(right.height);
+    let expr = if level == Level::Or {
+        Expr::Or(left.boxed(), right.boxed())
+    } else {
+        Expr::And(left.boxed(), right.boxed())
+    };
+    Parsed::node(expr, operands)
+}
+
+/// The call of `function` with the arguments `args`.
+fn call_node(
+    function: Parsed,
+    args: Arguments<'_>,
+) -> Result<Parsed, ExprError> {
+    Parsed::node(
+        Expr::Call {
+            function: function.boxed(),
+            args: args.positional,
+            keywords: args.keywords,
+        },
+        args.operands,
+    )
+}
+
+// The functions below that parse an operand of an enclosing construct stay
+// on the stack while the operand is parsed, once per bracket of a nested
+// expression; they keep their own locals few and leave the rest of their
+// construct to a helper called after the operand, so that the deepest
+// expression takes little stack in a debug build: about 0.9 KiB per
+// parenthesis, measured on x86-64 with the nightly of 2026-11-28.
 impl<'a> Parser<'_, 'a> {
     /// The next token, not consumed.
     fn peek(&self) -> Option<&Token<'a>> {
         self.tokens.get(self.pos).map(|spanned| &spanned.token)
+    }
+
+    /// Whether the next token is the punctuation mark `punct`.
+    fn at_punct(
+        &self,
+        punct: Punct,
+    ) -> bool {
+        matches!(self.peek(), Some(Token::Punct(next)) if *next == punct)
+    }
+
+    /// Whether the next token is the keyword `keyword`.
+    fn at_keyword(
+        &self,
+        keyword: Keyword,
+    ) -> bool {
+        matches!(self.peek(), Some(Token::Keyword(next)) if *next == keyword)
     }
 
     /// The offset of the next token, or the source length at the end.
@@ -295,24 +394,16 @@ impl<'a> Parser<'_, 'a> {
         }
     }
 
-    /// Consumes the next token if it is `expected`.
-    fn eat(
-        &mut self,
-        expected: &Token<'_>,
-    ) -> bool {
-        let found = self.peek() == Some(expected);
-        if found {
-            self.pos += 1;
-        }
-        found
-    }
-
     /// Consumes the next token if it is the keyword `keyword`.
     fn eat_keyword(
         &mut self,
         keyword: Keyword,
     ) -> bool {
-        self.eat(&Token::Keyword(keyword))
+        let found = self.at_keyword(keyword);
+        if found {
+            self.pos += 1;
+        }
+        found
     }
 
     /// Consumes the next token if it is the punctuation mark `punct`.
@@ -320,34 +411,51 @@ impl<'a> Parser<'_, 'a> {
         &mut self,
         punct: Punct,
     ) -> bool {
-        self.eat(&Token::Punct(punct))
+        let found = self.at_punct(punct);
+        if found {
+            self.pos += 1;
+        }
+        found
     }
 
-    /// Runs `parse` one nesting level deeper.
-    fn nested<T>(
+    /// Parses `rule` one nesting level deeper.
+    fn nested(
         &mut self,
-        parse: impl FnOnce(&mut Self) -> Result<T, ExprError>,
-    ) -> Result<T, ExprError> {
+        rule: Rule,
+    ) -> Result<Parsed, ExprError> {
         if self.depth >= MAX_EXPR_DEPTH {
             return Err(ExprError::TooDeep);
         }
         self.depth += 1;
-        let result = parse(self);
+        let result = match rule {
+            Rule::Expr => self.expr(),
+            Rule::Binary(level) => self.binary(level),
+            Rule::Factor => self.factor(),
+        };
         self.depth -= 1;
         result
     }
 
     /// `expr := or_test ['if' or_test 'else' expr]`
     fn expr(&mut self) -> Result<Parsed, ExprError> {
-        let then = self.or_test()?;
-        if !self.eat_keyword(Keyword::If) {
-            return Ok(then);
+        match self.binary(Level::Or) {
+            Ok(then) if self.at_keyword(Keyword::If) => self.ternary(then),
+            result => result,
         }
-        let condition = self.or_test()?;
+    }
+
+    /// The ternary whose `then` value is parsed and whose `if` is the next
+    /// token.
+    fn ternary(
+        &mut self,
+        then: Parsed,
+    ) -> Result<Parsed, ExprError> {
+        self.pos += 1;
+        let condition = self.binary(Level::Or)?;
         if !self.eat_keyword(Keyword::Else) {
             return Err(self.syntax());
         }
-        let otherwise = self.nested(Self::expr)?;
+        let otherwise = self.nested(Rule::Expr)?;
         let operands = then.height.max(condition.height).max(otherwise.height);
         Parsed::node(
             Expr::Ternary {
@@ -359,46 +467,117 @@ impl<'a> Parser<'_, 'a> {
         )
     }
 
-    /// `or_test := and_test ('or' and_test)*`
-    fn or_test(&mut self) -> Result<Parsed, ExprError> {
-        let mut left = self.and_test()?;
-        while self.eat_keyword(Keyword::Or) {
-            let right = self.and_test()?;
-            let operands = left.height.max(right.height);
-            left = Parsed::node(Expr::Or(left.boxed(), right.boxed()), operands)?;
-        }
-        Ok(left)
-    }
-
-    /// `and_test := not_test ('and' not_test)*`
-    fn and_test(&mut self) -> Result<Parsed, ExprError> {
-        let mut left = self.not_test()?;
-        while self.eat_keyword(Keyword::And) {
-            let right = self.not_test()?;
-            let operands = left.height.max(right.height);
-            left = Parsed::node(Expr::And(left.boxed(), right.boxed()), operands)?;
-        }
-        Ok(left)
-    }
-
-    /// `not_test := 'not' not_test | comparison`
-    fn not_test(&mut self) -> Result<Parsed, ExprError> {
-        if self.eat_keyword(Keyword::Not) {
-            let operand = self.nested(Self::not_test)?;
-            let operands = operand.height;
-            Parsed::node(Expr::Not(operand.boxed()), operands)
+    /// The operators from `or` to `* / // %` that bind at least as tightly
+    /// as `min`, by precedence climbing:
+    ///
+    /// ```text
+    /// or_test    := and_test ('or' and_test)*
+    /// and_test   := not_test ('and' not_test)*
+    /// not_test   := 'not' not_test | comparison
+    /// comparison := sum (comp_op sum)*
+    /// sum        := term (('+' | '-') term)*
+    /// term       := factor (('*' | '/' | '//' | '%') factor)*
+    /// ```
+    fn binary(
+        &mut self,
+        min: Level,
+    ) -> Result<Parsed, ExprError> {
+        let first = if min <= Level::Comparison && self.at_keyword(Keyword::Not) {
+            self.not()
         } else {
-            self.comparison()
+            self.factor()
+        };
+        match first {
+            Ok(left) => self.operators(left, min),
+            Err(error) => Err(error),
         }
     }
 
-    /// `comparison := sum (comp_op sum)*`
-    fn comparison(&mut self) -> Result<Parsed, ExprError> {
-        let first = self.sum()?;
+    /// `'not' not_test`, the `not` being the next token.
+    fn not(&mut self) -> Result<Parsed, ExprError> {
+        self.pos += 1;
+        let operand = self.nested(Rule::Binary(Level::Comparison))?;
+        let operands = operand.height;
+        Parsed::node(Expr::Not(operand.boxed()), operands)
+    }
+
+    /// The operators binding at least as tightly as `min` that follow the
+    /// parsed operand `left`, each applied to the operation before it.
+    fn operators(
+        &mut self,
+        mut left: Parsed,
+        min: Level,
+    ) -> Result<Parsed, ExprError> {
+        while let Some(level) = self.level().filter(|&level| level >= min) {
+            let result = if level == Level::Comparison {
+                self.comparison(left)
+            } else {
+                self.operation(left, level)
+            };
+            left = result?;
+        }
+        Ok(left)
+    }
+
+    /// The level of the binary operator the next token starts, if any; a
+    /// `not` there starts `not in`.
+    fn level(&self) -> Option<Level> {
+        Some(match self.peek()? {
+            Token::Keyword(Keyword::Or) => Level::Or,
+            Token::Keyword(Keyword::And) => Level::And,
+            Token::Keyword(Keyword::In | Keyword::Not | Keyword::Is)
+            | Token::Punct(Punct::Eq | Punct::Ne | Punct::Lt | Punct::Le | Punct::Gt | Punct::Ge) => {
+                Level::Comparison
+            }
+            Token::Punct(Punct::Plus | Punct::Minus) => Level::Sum,
+            Token::Punct(Punct::Star | Punct::Slash | Punct::DoubleSlash | Punct::Percent) => {
+                Level::Term
+            }
+            _ => return None,
+        })
+    }
+
+    /// The boolean or arithmetic operation of `level`, not
+    /// [`Level::Comparison`], whose left operand is the parsed `left` and
+    /// whose operator is the next token; its right operand binds tighter.
+    fn operation(
+        &mut self,
+        left: Parsed,
+        level: Level,
+    ) -> Result<Parsed, ExprError> {
+        let op = match self.peek() {
+            Some(Token::Keyword(_)) => None,
+            Some(Token::Punct(Punct::Plus)) => Some(Arith::Add),
+            Some(Token::Punct(Punct::Minus)) => Some(Arith::Sub),
+            Some(Token::Punct(Punct::Star)) => Some(Arith::Mul),
+            Some(Token::Punct(Punct::Slash)) => Some(Arith::Div),
+            Some(Token::Punct(Punct::DoubleSlash)) => Some(Arith::FloorDiv),
+            _ => Some(Arith::Mod),
+        };
+        self.pos += 1;
+        let right = match level {
+            Level::Or => self.binary(Level::And),
+            Level::And => self.binary(Level::Comparison),
+            Level::Sum | Level::Comparison => self.binary(Level::Term),
+            Level::Term => self.factor(),
+        };
+        match right {
+            Ok(right) => operation_node(left, op, level, right),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// The comparison chain whose first operand is the parsed `first` and
+    /// whose first operator is the next token: `comparison := sum (comp_op
+    /// sum)*`.
+    fn comparison(
+        &mut self,
+        first: Parsed,
+    ) -> Result<Parsed, ExprError> {
         let mut operands = first.height;
         let mut rest = Vec::new();
         while let Some(op) = self.compare_op()? {
-            let operand = self.sum()?;
+            let operand = self.binary(Level::Sum)?;
             if matches!(op, Compare::Is | Compare::IsNot)
                 && *operand.expr != Expr::Literal(Value::None)
             {
@@ -407,17 +586,13 @@ impl<'a> Parser<'_, 'a> {
             operands = operands.max(operand.height);
             rest.push((op, *operand.expr));
         }
-        if rest.is_empty() {
-            Ok(first)
-        } else {
-            Parsed::node(
-                Expr::Compare {
-                    first: first.boxed(),
-                    rest,
-                },
-                operands,
-            )
-        }
+        Parsed::node(
+            Expr::Compare {
+                first: first.boxed(),
+                rest,
+            },
+            operands,
+        )
     }
 
     /// Consumes a comparison operator if one follows.
@@ -448,92 +623,79 @@ impl<'a> Parser<'_, 'a> {
         Ok(Some(op))
     }
 
-    /// `sum := term (('+' | '-') term)*`
-    fn sum(&mut self) -> Result<Parsed, ExprError> {
-        let mut left = self.term()?;
-        loop {
-            let op = if self.eat_punct(Punct::Plus) {
-                Arith::Add
-            } else if self.eat_punct(Punct::Minus) {
-                Arith::Sub
-            } else {
-                return Ok(left);
-            };
-            let right = self.term()?;
-            left = arith(op, left, right)?;
-        }
-    }
-
-    /// `term := factor (('*' | '/' | '//' | '%') factor)*`
-    fn term(&mut self) -> Result<Parsed, ExprError> {
-        let mut left = self.factor()?;
-        loop {
-            let op = if self.eat_punct(Punct::Star) {
-                Arith::Mul
-            } else if self.eat_punct(Punct::Slash) {
-                Arith::Div
-            } else if self.eat_punct(Punct::DoubleSlash) {
-                Arith::FloorDiv
-            } else if self.eat_punct(Punct::Percent) {
-                Arith::Mod
-            } else {
-                return Ok(left);
-            };
-            let right = self.factor()?;
-            left = arith(op, left, right)?;
-        }
-    }
-
-    /// `factor := ('+' | '-') factor | power`
+    /// `factor := ('+' | '-') factor | power`, with `power := primary ['**'
+    /// factor]` and `primary := atom ('.' NAME | '(' [args] ')' | '['
+    /// subscript ']')*`.
     fn factor(&mut self) -> Result<Parsed, ExprError> {
+        if matches!(self.peek(), Some(Token::Punct(Punct::Minus | Punct::Plus))) {
+            return self.unary();
+        }
+        match self.atom() {
+            Ok(atom) => self.trailers(atom),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// A unary `+` or `-`, the next token, and its operand.
+    fn unary(&mut self) -> Result<Parsed, ExprError> {
         let build = if self.eat_punct(Punct::Minus) {
             Expr::Negate
-        } else if self.eat_punct(Punct::Plus) {
-            Expr::Plus
         } else {
-            return self.power();
+            self.pos += 1;
+            Expr::Plus
         };
-        let operand = self.nested(Self::factor)?;
+        let operand = self.nested(Rule::Factor)?;
         let operands = operand.height;
         Parsed::node(build(operand.boxed()), operands)
     }
 
-    /// `power := primary ['**' factor]`
-    fn power(&mut self) -> Result<Parsed, ExprError> {
-        let base = self.primary()?;
-        if !self.eat_punct(Punct::DoubleStar) {
-            return Ok(base);
+    /// The attribute accesses, calls and subscripts that follow the parsed
+    /// `value`, then a `**` and its exponent if one follows.
+    fn trailers(
+        &mut self,
+        mut value: Parsed,
+    ) -> Result<Parsed, ExprError> {
+        loop {
+            let result = match self.peek() {
+                Some(Token::Punct(Punct::Dot)) => self.attribute(value),
+                Some(Token::Punct(Punct::LParen)) => self.call(value),
+                Some(Token::Punct(Punct::LBracket)) => self.subscript(value),
+                Some(Token::Punct(Punct::DoubleStar)) => return self.power(value),
+                _ => return Ok(value),
+            };
+            value = result?;
         }
-        let exponent = self.nested(Self::factor)?;
-        arith(Arith::Pow, base, exponent)
     }
 
-    /// `primary := atom ('.' NAME | '(' [args] ')' | '[' subscript ']')*`
-    fn primary(&mut self) -> Result<Parsed, ExprError> {
-        let mut value = self.atom()?;
-        loop {
-            match self.peek() {
-                Some(Token::Punct(Punct::Dot)) => {
-                    self.pos += 1;
-                    let Some(Token::Name(name)) = self.peek() else {
-                        return Err(self.syntax());
-                    };
-                    let name = (*name).into();
-                    self.pos += 1;
-                    let operands = value.height;
-                    value = Parsed::node(
-                        Expr::Attribute {
-                            value: value.boxed(),
-                            name,
-                        },
-                        operands,
-                    )?;
-                }
-                Some(Token::Punct(Punct::LParen)) => value = self.call(value)?,
-                Some(Token::Punct(Punct::LBracket)) => value = self.subscript(value)?,
-                _ => return Ok(value),
-            }
-        }
+    /// `value ** factor`, the `**` being the next token.
+    fn power(
+        &mut self,
+        value: Parsed,
+    ) -> Result<Parsed, ExprError> {
+        self.pos += 1;
+        let exponent = self.nested(Rule::Factor)?;
+        arith(Arith::Pow, value, exponent)
+    }
+
+    /// `value.NAME`, the `.` being the next token.
+    fn attribute(
+        &mut self,
+        value: Parsed,
+    ) -> Result<Parsed, ExprError> {
+        self.pos += 1;
+        let Some(Token::Name(name)) = self.peek() else {
+            return Err(self.syntax());
+        };
+        let name = (*name).into();
+        self.pos += 1;
+        let operands = value.height;
+        Parsed::node(
+            Expr::Attribute {
+                value: value.boxed(),
+                name,
+            },
+            operands,
+        )
     }
 
     /// The subscript of `value` whose opening bracket is the next token:
@@ -547,19 +709,8 @@ impl<'a> Parser<'_, 'a> {
         self.pos += 1;
         let mut operands = value.height;
         let lower = self.slice_bound(&mut operands)?;
-        let expr = if self.eat_punct(Punct::Colon) {
-            let upper = self.slice_bound(&mut operands)?;
-            let step = if self.eat_punct(Punct::Colon) {
-                self.slice_bound(&mut operands)?
-            } else {
-                None
-            };
-            Container::Slice {
-                value: value.boxed(),
-                lower,
-                upper,
-                step,
-            }
+        let expr = if self.at_punct(Punct::Colon) {
+            self.slice(value, lower, &mut operands)?
         } else if let Some(index) = lower {
             Container::Subscript {
                 value: value.boxed(),
@@ -579,6 +730,29 @@ impl<'a> Parser<'_, 'a> {
         Parsed::node(Expr::Container(expr), operands)
     }
 
+    /// The slice of `value` from the parsed `lower` bound, the `:` after it
+    /// being the next token; `operands` grows to the height of each bound.
+    fn slice(
+        &mut self,
+        value: Parsed,
+        lower: Option<Box<Expr>>,
+        operands: &mut usize,
+    ) -> Result<Container, ExprError> {
+        self.pos += 1;
+        let upper = self.slice_bound(operands)?;
+        let step = if self.eat_punct(Punct::Colon) {
+            self.slice_bound(operands)?
+        } else {
+            None
+        };
+        Ok(Container::Slice {
+            value: value.boxed(),
+            lower,
+            upper,
+            step,
+        })
+    }
+
     /// A slice bound or index, absent when a `:` or `]` follows; `operands`
     /// grows to its height.
     fn slice_bound(
@@ -591,9 +765,13 @@ impl<'a> Parser<'_, 'a> {
         ) {
             return Ok(None);
         }
-        let bound = self.nested(Self::expr)?;
-        *operands = (*operands).max(bound.height);
-        Ok(Some(bound.boxed()))
+        match self.nested(Rule::Expr) {
+            Ok(bound) => {
+                *operands = (*operands).max(bound.height);
+                Ok(Some(bound.boxed()))
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// The call of `function` whose opening parenthesis is the next token:
@@ -604,79 +782,107 @@ impl<'a> Parser<'_, 'a> {
         &mut self,
         function: Parsed,
     ) -> Result<Parsed, ExprError> {
-        let open = self.pos;
+        let mut args = Arguments {
+            open: self.pos,
+            operands: function.height,
+            positional: Vec::new(),
+            keywords: Vec::new(),
+            seen: BTreeSet::new(),
+        };
         self.pos += 1;
-        let mut operands = function.height;
-        let mut args = Vec::new();
-        let mut keywords: Vec<(String, Expr)> = Vec::new();
-        let mut seen: BTreeSet<&str> = BTreeSet::new();
         while !self.eat_punct(Punct::RParen) {
-            if matches!(
-                self.peek(),
-                Some(Token::Punct(Punct::Star | Punct::DoubleStar))
-            ) {
-                self.pos = open;
-                return Err(self.skip_group("starred argument"));
-            }
-            let keyword = match (self.peek(), self.tokens.get(self.pos + 1)) {
-                (Some(Token::Name(name)), Some(next))
-                    if next.token == Token::Punct(Punct::Assign) =>
-                {
-                    Some(*name)
-                }
-                _ => None,
-            };
-            if let Some(keyword) = keyword {
-                if !seen.insert(keyword) {
-                    return Err(self.syntax());
-                }
-                self.pos += 2;
-                let arg = self.nested(Self::expr)?;
-                operands = operands.max(arg.height);
-                keywords.push((keyword.to_owned(), *arg.expr));
-            } else {
-                if !keywords.is_empty() {
-                    return Err(self.syntax());
-                }
-                let arg = self.nested(Self::expr)?;
-                operands = operands.max(arg.height);
-                args.push(*arg.expr);
-            }
-            match self.peek() {
-                Some(Token::Punct(Punct::Comma)) => self.pos += 1,
-                Some(Token::Punct(Punct::RParen)) => {}
-                Some(Token::Keyword(Keyword::For)) => {
-                    self.pos = open;
-                    return Err(self.skip_group("generator"));
-                }
-                _ => return Err(self.syntax()),
-            }
+            self.argument(&mut args)?;
         }
-        Parsed::node(
-            Expr::Call {
-                function: function.boxed(),
-                args,
-                keywords,
-            },
-            operands,
-        )
+        call_node(function, args)
+    }
+
+    /// One argument of the call whose arguments `args` collects, and the
+    /// comma after it.
+    fn argument(
+        &mut self,
+        args: &mut Arguments<'a>,
+    ) -> Result<(), ExprError> {
+        let keyword = self.keyword(args)?;
+        match self.nested(Rule::Expr) {
+            Ok(arg) => self.argument_end(args, keyword, arg),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// The name of the keyword argument starting at the next token, which
+    /// is consumed with its `=`, or `None` for a positional argument.
+    fn keyword(
+        &mut self,
+        args: &mut Arguments<'a>,
+    ) -> Result<Option<&'a str>, ExprError> {
+        if matches!(
+            self.peek(),
+            Some(Token::Punct(Punct::Star | Punct::DoubleStar))
+        ) {
+            self.pos = args.open;
+            return Err(self.skip_group("starred argument"));
+        }
+        let keyword = match (self.peek(), self.tokens.get(self.pos + 1)) {
+            (Some(Token::Name(name)), Some(next)) if next.token == Token::Punct(Punct::Assign) => {
+                Some(*name)
+            }
+            _ => None,
+        };
+        if let Some(keyword) = keyword {
+            if !args.seen.insert(keyword) {
+                return Err(self.syntax());
+            }
+            self.pos += 2;
+        } else if !args.keywords.is_empty() {
+            return Err(self.syntax());
+        }
+        Ok(keyword)
+    }
+
+    /// Adds the parsed `arg`, named `keyword` if it is a keyword argument,
+    /// to `args`, and consumes the comma after it.
+    fn argument_end(
+        &mut self,
+        args: &mut Arguments<'a>,
+        keyword: Option<&'a str>,
+        arg: Parsed,
+    ) -> Result<(), ExprError> {
+        args.operands = args.operands.max(arg.height);
+        match keyword {
+            Some(keyword) => args.keywords.push((keyword.to_owned(), *arg.expr)),
+            None => args.positional.push(*arg.expr),
+        }
+        match self.peek() {
+            Some(Token::Punct(Punct::Comma)) => self.pos += 1,
+            Some(Token::Punct(Punct::RParen)) => {}
+            Some(Token::Keyword(Keyword::For)) => {
+                self.pos = args.open;
+                return Err(self.skip_group("generator"));
+            }
+            _ => return Err(self.syntax()),
+        }
+        Ok(())
     }
 
     /// `atom := NAME | literal | '(' … ')' | '[' … ']' | '{' … '}'`
     fn atom(&mut self) -> Result<Parsed, ExprError> {
-        let Some(token) = self.peek() else {
-            return Err(self.syntax());
-        };
-        let atom = match token {
-            Token::Name(name) => Expr::Name((*name).into()),
-            Token::Literal(value) => Expr::Literal(value.clone()),
-            Token::Punct(Punct::LParen) => return self.parenthesised(),
-            Token::Punct(Punct::LBracket) => return self.list(),
-            Token::Punct(Punct::LBrace) => return self.dict(),
-            Token::Keyword(_) | Token::Punct(_) => return Err(self.syntax()),
+        match self.peek() {
+            Some(Token::Punct(Punct::LParen)) => self.parenthesised(),
+            Some(Token::Punct(Punct::LBracket)) => self.list(),
+            Some(Token::Punct(Punct::LBrace)) => self.dict(),
+            _ => self.leaf(),
+        }
+    }
+
+    /// A name or a literal.
+    fn leaf(&mut self) -> Result<Parsed, ExprError> {
+        let leaf = match self.peek() {
+            Some(Token::Name(name)) => Expr::Name((*name).into()),
+            Some(Token::Literal(value)) => Expr::Literal(value.clone()),
+            _ => return Err(self.syntax()),
         };
         self.pos += 1;
-        Ok(Parsed::leaf(atom))
+        Ok(Parsed::leaf(leaf))
     }
 
     /// A parenthesised expression or a tuple display; a generator is
@@ -687,7 +893,19 @@ impl<'a> Parser<'_, 'a> {
         if self.eat_punct(Punct::RParen) {
             return Ok(Parsed::leaf(Expr::Container(Container::Tuple(Vec::new()))));
         }
-        let first = self.element(open)?;
+        match self.element(open) {
+            Ok(first) => self.parenthesised_rest(open, first),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// The rest of a parenthesised expression or tuple display whose
+    /// opening parenthesis is at `open`, after its parsed `first` element.
+    fn parenthesised_rest(
+        &mut self,
+        open: usize,
+        first: Parsed,
+    ) -> Result<Parsed, ExprError> {
         match self.peek() {
             Some(Token::Punct(Punct::RParen)) => {
                 self.pos += 1;
@@ -712,7 +930,19 @@ impl<'a> Parser<'_, 'a> {
         if self.eat_punct(Punct::RBracket) {
             return Ok(Parsed::leaf(Expr::Container(Container::List(Vec::new()))));
         }
-        let first = self.element(open)?;
+        match self.element(open) {
+            Ok(first) => self.list_rest(open, first),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// The rest of a list display or comprehension whose opening bracket
+    /// is at `open`, after its parsed `first` element.
+    fn list_rest(
+        &mut self,
+        open: usize,
+        first: Parsed,
+    ) -> Result<Parsed, ExprError> {
         if self.eat_keyword(Keyword::For) {
             return self.comprehension(open, first);
         }
@@ -733,7 +963,7 @@ impl<'a> Parser<'_, 'a> {
             self.pos = open;
             return Err(self.skip_group("starred element"));
         }
-        self.nested(Self::expr)
+        self.nested(Rule::Expr)
     }
 
     /// The elements of a display whose opening bracket is at `open`, from
@@ -775,10 +1005,10 @@ impl<'a> Parser<'_, 'a> {
         if !self.eat_keyword(Keyword::In) {
             return Err(self.syntax());
         }
-        let iterable = self.nested(Self::or_test)?;
+        let iterable = self.nested(Rule::Binary(Level::Or))?;
         let mut operands = element.height.max(iterable.height);
         let condition = if self.eat_keyword(Keyword::If) {
-            let condition = self.nested(Self::or_test)?;
+            let condition = self.nested(Rule::Binary(Level::Or))?;
             operands = operands.max(condition.height);
             Some(condition.boxed())
         } else {
@@ -882,7 +1112,7 @@ impl<'a> Parser<'_, 'a> {
                 }
                 _ => return Err(self.syntax()),
             }
-            let value = self.nested(Self::expr)?;
+            let value = self.nested(Rule::Expr)?;
             if entries.is_empty() && self.peek() == Some(&Token::Keyword(Keyword::For)) {
                 self.pos = open;
                 return Err(self.skip_group("dict comprehension"));

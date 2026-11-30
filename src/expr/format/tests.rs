@@ -241,11 +241,14 @@ fn string(text: &str) -> Value {
 fn containers_are_written_as_their_repr() {
     let int = Value::Int;
     let dict = Value::Dict(Rc::new(
-        Dict::new(vec![
-            (string("b"), int(1)),
-            (tuple(vec![int(1), Value::None]), list(vec![])),
-            (string("a"), Value::Float(Finite::new(0.5).unwrap())),
-        ])
+        Dict::new(
+            vec![
+                (string("b"), int(1)),
+                (tuple(vec![int(1), Value::None]), list(vec![])),
+                (string("a"), Value::Float(Finite::new(0.5).unwrap())),
+            ],
+            &mut || Ok(()),
+        )
         .unwrap(),
     ));
     for (value, expected) in [

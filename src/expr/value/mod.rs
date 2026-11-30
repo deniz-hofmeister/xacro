@@ -268,8 +268,12 @@ impl Dict {
     /// [`ExprError::DuplicateKey`] carrying the text of a key equal (as
     /// Python compares, so `1`, `1.0` and `True` are equal) to an earlier
     /// one, where Python keeps the last value silently, and the errors of
-    /// [`Seq::new`] for its size and nesting.
-    pub(crate) fn new(entries: Vec<(Value, Value)>) -> Result<Self, ExprError> {
+    /// [`Seq::new`] for its size and nesting, and those of `step`, called
+    /// as [`key_equals`] calls it.
+    pub(crate) fn new(
+        entries: Vec<(Value, Value)>,
+        step: &mut Step<'_>,
+    ) -> Result<Self, ExprError> {
         check_len(entries.len())?;
         let mut strings = BTreeMap::new();
         for (index, (key, _)) in entries.iter().enumerate() {
@@ -281,7 +285,7 @@ impl Dict {
                 repeated = strings.insert(Rc::clone(text), index).is_some();
             } else {
                 for (earlier, _) in entries.iter().take(index) {
-                    if !matches!(earlier, Value::Str(_)) && equals(earlier, key)? {
+                    if key_equals(earlier, key, step)? {
                         repeated = true;
                         break;
                     }
@@ -311,10 +315,12 @@ impl Dict {
     ///
     /// # Errors
     ///
-    /// [`ExprError::TypeMismatch`] if `key` is not hashable.
+    /// [`ExprError::TypeMismatch`] if `key` is not hashable, and the errors
+    /// of `step`, called as [`key_equals`] calls it.
     pub(crate) fn get(
         &self,
         key: &Value,
+        step: &mut Step<'_>,
     ) -> Result<Option<&Value>, ExprError> {
         check_hashable(key)?;
         if let Value::Str(text) = key {
@@ -322,13 +328,34 @@ impl Dict {
             return Ok(found.map(|(_, value)| value));
         }
         for (candidate, value) in &self.entries {
-            if !matches!(candidate, Value::Str(_)) && equals(candidate, key)? {
+            if key_equals(candidate, key, step)? {
                 return Ok(Some(value));
             }
         }
         Ok(None)
     }
 }
+
+/// Whether the dict key `candidate` equals `key`, which is not a string:
+/// a string candidate never does, any other is compared after one `step`.
+fn key_equals(
+    candidate: &Value,
+    key: &Value,
+    step: &mut Step<'_>,
+) -> Result<bool, ExprError> {
+    if matches!(candidate, Value::Str(_)) {
+        return Ok(false);
+    }
+    step()?;
+    equals(candidate, key, step)
+}
+
+/// What a walk over containers calls before it compares a pair of their
+/// elements, or a dict key with another, so that the walk counts against a
+/// budget: an error it returns stops the walk. Without it, comparing two
+/// equal containers that share their elements internally, but not with
+/// each other, takes time exponential in their nesting.
+pub(crate) type Step<'s> = dyn FnMut() -> Result<(), ExprError> + 's;
 
 /// [`ExprError::TypeMismatch`] unless `key` can be a dict key.
 fn check_hashable(key: &Value) -> Result<(), ExprError> {
@@ -433,7 +460,7 @@ fn float(value: f64) -> Result<Value, ExprError> {
 
 /// `n` as an `f64`, exactly: [`ExprError::Overflow`] beyond ±2⁵³, where not
 /// every integer has a float.
-fn exact_f64(n: i64) -> Result<f64, ExprError> {
+pub(crate) fn exact_f64(n: i64) -> Result<f64, ExprError> {
     const EXACT: u64 = 1 << 53;
     let magnitude = n.unsigned_abs();
     if magnitude > EXACT {
@@ -740,10 +767,13 @@ fn floor_mod(
 ///
 /// [`ExprError::TypeMismatch`] when a namespace or a method is compared, at
 /// any depth: Python would compare the contents of a namespace, unevaluated
-/// property text included, and a method by the identity of its object.
+/// property text included, and a method by the identity of its object;
+/// and the errors of `step`, called before each pair of elements compared
+/// and each dict key looked up, at any depth.
 pub(crate) fn equals(
     left: &Value,
     right: &Value,
+    step: &mut Step<'_>,
 ) -> Result<bool, ExprError> {
     let opaque = |value: &Value| matches!(value, Value::Namespace(_) | Value::Method(_));
     if opaque(left) || opaque(right) {
@@ -776,14 +806,14 @@ pub(crate) fn equals(
             return if Rc::ptr_eq(a, b) && !a.opaque {
                 Ok(true)
             } else {
-                items_equal(a.items(), b.items())
+                items_equal(a.items(), b.items(), step)
             };
         }
         (Value::Dict(a), Value::Dict(b)) => {
             return if Rc::ptr_eq(a, b) && !a.opaque {
                 Ok(true)
             } else {
-                dicts_equal(a, b)
+                dicts_equal(a, b, step)
             };
         }
         _ => false,
@@ -794,12 +824,14 @@ pub(crate) fn equals(
 fn items_equal(
     a: &[Value],
     b: &[Value],
+    step: &mut Step<'_>,
 ) -> Result<bool, ExprError> {
     if a.len() != b.len() {
         return Ok(false);
     }
     for (x, y) in a.iter().zip(b) {
-        if !equals(x, y)? {
+        step()?;
+        if !equals(x, y, step)? {
             return Ok(false);
         }
     }
@@ -810,13 +842,15 @@ fn items_equal(
 fn dicts_equal(
     a: &Dict,
     b: &Dict,
+    step: &mut Step<'_>,
 ) -> Result<bool, ExprError> {
     if a.entries().len() != b.entries().len() {
         return Ok(false);
     }
     for (key, value) in a.entries() {
-        match b.get(key)? {
-            Some(other) if equals(value, other)? => {}
+        step()?;
+        match b.get(key, step)? {
+            Some(other) if equals(value, other, step)? => {}
             _ => return Ok(false),
         }
     }
@@ -881,12 +915,14 @@ fn compare_numbers(
 /// # Errors
 ///
 /// [`ExprError::TypeMismatch`] for any other pair, bools included, also as
-/// the first differing elements of two sequences, and
-/// [`ExprError::Overflow`] when an int beyond ±2⁵³ meets a float.
+/// the first differing elements of two sequences,
+/// [`ExprError::Overflow`] when an int beyond ±2⁵³ meets a float, and the
+/// errors of `step`, called before each pair of elements compared.
 pub(crate) fn order(
     op: Order,
     left: &Value,
     right: &Value,
+    step: &mut Step<'_>,
 ) -> Result<bool, ExprError> {
     let ordering = match (left, right) {
         (Value::Str(a), Value::Str(b)) => a.cmp(b),
@@ -895,8 +931,9 @@ pub(crate) fn order(
         }
         (Value::List(a), Value::List(b)) | (Value::Tuple(a), Value::Tuple(b)) => {
             for (x, y) in a.items().iter().zip(b.items()) {
-                if !equals(x, y)? {
-                    return order(op, x, y);
+                step()?;
+                if !equals(x, y, step)? {
+                    return order(op, x, y, step);
                 }
             }
             a.items().len().cmp(&b.items().len())
@@ -913,22 +950,25 @@ pub(crate) fn order(
 ///
 /// [`ExprError::TypeMismatch`] for a string haystack and a needle that is
 /// not a string, an unhashable needle in a dict, any other haystack, and
-/// the errors of [`equals`].
+/// the errors of [`equals`], and those of `step`, called before each
+/// element compared with `needle`.
 pub(crate) fn contains(
     needle: &Value,
     haystack: &Value,
+    step: &mut Step<'_>,
 ) -> Result<bool, ExprError> {
     match (needle, haystack) {
         (Value::Str(needle), Value::Str(haystack)) => Ok(haystack.contains(&**needle)),
         (_, Value::List(seq) | Value::Tuple(seq)) => {
             for item in seq.items() {
-                if equals(needle, item)? {
+                step()?;
+                if equals(needle, item, step)? {
                     return Ok(true);
                 }
             }
             Ok(false)
         }
-        (_, Value::Dict(dict)) => Ok(dict.get(needle)?.is_some()),
+        (_, Value::Dict(dict)) => Ok(dict.get(needle, step)?.is_some()),
         _ => Err(mismatch("in", &[needle, haystack])),
     }
 }
@@ -979,10 +1019,12 @@ fn position(
 /// [`ExprError::IndexOutOfRange`] for an index outside the sequence,
 /// [`ExprError::MissingKey`] carrying the text of a key the dict lacks,
 /// and [`ExprError::TypeMismatch`] for an index that is not an int (bools
-/// included), an unhashable key, or a container of another type.
+/// included), an unhashable key, or a container of another type; and the
+/// errors of `step`, called as [`Dict::get`] calls it.
 pub(crate) fn subscript(
     container: &Value,
     index: &Value,
+    step: &mut Step<'_>,
 ) -> Result<Value, ExprError> {
     match (container, index) {
         (Value::List(seq) | Value::Tuple(seq), Value::Int(index)) => {
@@ -1008,7 +1050,7 @@ pub(crate) fn subscript(
                 .map(|c| Value::Str(c.to_string().into()))
                 .ok_or(ExprError::IndexOutOfRange)
         }
-        (Value::Dict(dict), key) => match dict.get(key)? {
+        (Value::Dict(dict), key) => match dict.get(key, step)? {
             Some(value) => Ok(value.clone()),
             None => Err(ExprError::MissingKey { key: repr(key)? }),
         },

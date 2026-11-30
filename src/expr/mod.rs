@@ -5,6 +5,7 @@ mod error;
 mod eval;
 mod format;
 mod lex;
+mod math;
 mod parse;
 mod value;
 
@@ -73,8 +74,9 @@ pub(crate) trait Env {
         spec: &str,
     ) -> Result<String, ExpandError>;
 
-    /// Accounts for a string of `bytes` bytes the expression has just
-    /// produced.
+    /// Accounts for `bytes` bytes the expression has just produced: the
+    /// length of a string, the element slots of a container, or one value
+    /// slot for a step of work that builds nothing (see [`step`]).
     ///
     /// # Errors
     ///
@@ -126,6 +128,8 @@ pub(crate) trait Env {
 /// [`ExpandError::DivisionByZero`], [`ExpandError::DomainError`],
 /// [`ExpandError::Overflow`], [`ExpandError::IndexOutOfRange`],
 /// [`ExpandError::MissingKey`], [`ExpandError::DuplicateKey`],
+/// [`ExpandError::UnrepresentableLiteral`] for text that `float()` reads as
+/// a value that is not finite,
 /// [`ExpandError::ExpressionTooDeep`] for a value nesting more than
 /// [`MAX_EXPR_DEPTH`] containers, and [`ExpandError::SizeLimit`] carrying
 /// [`MAX_STRING_BYTES`] for a string or [`MAX_SEQUENCE_LEN`] for a list,
@@ -154,6 +158,22 @@ fn account(
 ) -> Result<Value, ExprError> {
     match env.produced(value.footprint()) {
         Ok(()) => Ok(value),
+        Err(error) => Err(ExprError::Resolve(Box::new(error))),
+    }
+}
+
+/// Accounts for one step of work that builds nothing, an iteration of a
+/// comprehension or a pair of elements a comparison of containers
+/// compares, as one value slot (`size_of::<Value>()` bytes) with
+/// [`Env::produced`], so that the budget bounding what an expansion
+/// produces also bounds this work.
+///
+/// # Errors
+///
+/// The error of [`Env::produced`] as [`ExprError::Resolve`].
+fn step(env: &mut dyn Env) -> Result<(), ExprError> {
+    match env.produced(size_of::<Value>()) {
+        Ok(()) => Ok(()),
         Err(error) => Err(ExprError::Resolve(Box::new(error))),
     }
 }

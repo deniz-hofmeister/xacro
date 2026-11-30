@@ -671,7 +671,7 @@ fn a_message_argument_without_text_is_an_error() {
 
 #[test]
 fn every_other_member_of_xacro_is_unsupported() {
-    for member in ["load_yaml", "tokenize", "dotify", "nonexistent"] {
+    for member in ["load_yaml", "dotify", "nonexistent"] {
         assert_eq!(
             value(&format!("xacro.{member}('x')")),
             Err(ExprError::Unsupported {
@@ -1369,5 +1369,40 @@ fn each_built_container_is_reported() {
     assert_eq!(
         env.produced,
         [2 * slot, 4 * slot, 2, 2 * slot, slot, 5 * slot]
+    );
+}
+
+#[test]
+fn each_iteration_and_compared_pair_is_reported_as_a_value_slot() {
+    let slot = size_of::<Value>();
+    let produced = |source: &str| {
+        let mut env = Recorder::default();
+        let result = eval(
+            &parse(&lex(source).unwrap(), source.len()).unwrap(),
+            0,
+            &mut env,
+        );
+        (result.and_then(|value| text(&value)), env.produced)
+    };
+    // The display, two iterations, the list of one element.
+    assert_eq!(
+        produced("[x for x in [1, 2] if x > 1]"),
+        (Ok("[2]".into()), vec![2 * slot, slot, slot, slot])
+    );
+    // Two displays, then the pairs compared up to the first that differs.
+    assert_eq!(
+        produced("[1, 2, 3] == [1, 4, 3]"),
+        (Ok("false".into()), vec![3 * slot, 3 * slot, slot, slot])
+    );
+    assert_eq!(
+        produced("[[1]] < [[1], 0]"),
+        (
+            Ok("true".into()),
+            vec![slot, slot, slot, 2 * slot, slot, slot]
+        )
+    );
+    assert_eq!(
+        produced("3 in (1, 2, 3)"),
+        (Ok("true".into()), vec![3 * slot, slot, slot, slot])
     );
 }
