@@ -1,6 +1,64 @@
-//! Removal of the comments that document a xacro tag.
+//! Removal of the comments that document a xacro tag, and the evaluation
+//! of comments after `xacro:eval-comments`.
 
-use crate::dom::{Document, Node, NodeId};
+use super::{Ctx, ExpandError};
+use crate::{
+    dom::{Document, Node, NodeId},
+    expr::Env,
+    text,
+};
+
+impl Ctx<'_> {
+    /// Handles the comment `id`, which is to follow the children `parent`
+    /// has now, while `evaluating` says whether the comments of this
+    /// sibling loop are being evaluated.
+    ///
+    /// A comment containing `xacro:eval-comments` is dropped and turns
+    /// evaluation on, or off when it also contains
+    /// `xacro:eval-comments:off`. Any other comment is kept, its text
+    /// evaluated as text while evaluation is on.
+    ///
+    /// # Errors
+    ///
+    /// [`ExpandError::InvalidComment`] for an evaluated comment that
+    /// contains `--` or ends with `-`, which XML cannot write as a comment,
+    /// and the errors of evaluating its text.
+    pub(super) fn comment(
+        &mut self,
+        parent: NodeId,
+        id: NodeId,
+        evaluating: &mut bool,
+    ) -> Result<(), ExpandError> {
+        let Some(Node::Comment(data)) = self.doc.node_mut(id) else {
+            self.append(parent, id);
+            return Ok(());
+        };
+        if data.contains("xacro:eval-comments") {
+            *evaluating = !data.contains("xacro:eval-comments:off");
+            return Ok(());
+        }
+        if *evaluating {
+            let data = std::mem::take(data);
+            let evaluated = text::eval_string(self, &data)?;
+            self.produced(evaluated.len())?;
+            if evaluated.contains("--") || evaluated.ends_with('-') {
+                return Err(ExpandError::InvalidComment { text: evaluated });
+            }
+            if let Some(Node::Comment(slot)) = self.doc.node_mut(id) {
+                *slot = evaluated;
+            }
+        }
+        self.append(parent, id);
+        Ok(())
+    }
+}
+
+/// Whether `text` holds only characters that Python's `str.strip()`
+/// strips: Unicode whitespace and the separators `\x1c` to `\x1f`.
+pub(super) fn is_blank(text: &str) -> bool {
+    text.chars()
+        .all(|c| c.is_whitespace() || matches!(c, '\x1c'..='\x1f'))
+}
 
 /// The text node that stops comment removal: two line feeds, created once
 /// per expansion and moved, never copied, to wherever it last stopped a

@@ -219,6 +219,7 @@ fn argument_use_is_tracked_per_expansion() {
     assert_eq!(unread.diagnostics().len(), 1);
 }
 
+mod comments;
 mod conditional;
 mod macros;
 mod properties;

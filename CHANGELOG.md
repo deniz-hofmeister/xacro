@@ -86,6 +86,10 @@ defines as undefined or unsupported, until its feature lands.
   which differs only for text that still contains `${`, `$(` or `$$`
   after the first evaluation. The `name` and `params` of a macro element
   are never evaluated, where upstream evaluates them at every call.
+- A comment evaluated after `xacro:eval-comments` whose text contains `--`
+  or ends with `-` is an error. Upstream fails on `--` only when writing
+  the comment, so not at all if a later xacro tag removes it, and writes a
+  trailing `-` as malformed `--->`.
 
 ### Added
 
@@ -114,6 +118,10 @@ defines as undefined or unsupported, until its feature lands.
   to the call's parent. `Location::macros` names the calls in progress.
   Comments directly before a definition or call are removed, as upstream
   does.
+- `xacro:eval-comments`: after a comment containing it, comments are
+  evaluated as text until the next element or text that is not blank, or
+  a comment containing `xacro:eval-comments:off`; the marker comments are
+  dropped, and each element's children start with evaluation off.
 - Expansion is bounded: element content, macro calls, block insertions and
   conditionals nest at most 512 levels; a document holds at most 4,194,304
   nodes; and one expansion produces at most 256 MiB of text and

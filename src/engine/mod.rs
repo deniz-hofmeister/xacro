@@ -152,7 +152,9 @@ enum Child {
     Plain,
     /// A text node.
     Text,
-    /// A comment, CDATA section or processing instruction.
+    /// A comment.
+    Comment,
+    /// A CDATA section or processing instruction.
     Other,
 }
 
@@ -356,7 +358,11 @@ impl<'o> Ctx<'o> {
     /// decides; `xacro:insert_block` is replaced by the block it names;
     /// `xacro:call` and any other element whose name has the `xacro:` prefix
     /// call a macro and are replaced by its expanded body; any other element
-    /// is evaluated recursively, and text is evaluated.
+    /// is evaluated recursively, and text is evaluated. A comment
+    /// containing `xacro:eval-comments` is dropped and turns the evaluation
+    /// of the comments after it on (off with `xacro:eval-comments:off`),
+    /// until the next element or text that is not blank; each loop over
+    /// children starts with it off.
     ///
     /// # Errors
     ///
@@ -379,8 +385,11 @@ impl<'o> Ctx<'o> {
             .map(std::mem::take)
             .unwrap_or_default();
         let mut rest = pending.as_slice();
+        let mut eval_comments = false;
         while let [child, after @ ..] = rest {
-            if let failed @ Err(_) = self.eval_child(id, *child, !after.is_empty()) {
+            if let failed @ Err(_) =
+                self.eval_child(id, *child, !after.is_empty(), &mut eval_comments)
+            {
                 return failed;
             }
             rest = after;
@@ -405,14 +414,21 @@ impl<'o> Ctx<'o> {
 
     /// Handles `child`, which is to follow the children `parent` has now and
     /// is followed by more when `has_next`, as
-    /// [`eval_children`](Self::eval_children) describes.
+    /// [`eval_children`](Self::eval_children) describes; `eval_comments`
+    /// says whether the comments of this sibling loop are evaluated, and
+    /// an element or text that is not blank turns it off.
     fn eval_child(
         &mut self,
         parent: NodeId,
         child: NodeId,
         has_next: bool,
+        eval_comments: &mut bool,
     ) -> Result<(), ExpandError> {
-        match self.classify(child) {
+        let kind = self.classify(child);
+        if !matches!(kind, Child::Text | Child::Comment | Child::Other) {
+            *eval_comments = false;
+        }
+        match kind {
             Child::Property => self.property(parent, child, has_next),
             Child::Conditional(keep_if_true) => {
                 self.conditional(parent, child, keep_if_true, has_next)
@@ -422,7 +438,8 @@ impl<'o> Ctx<'o> {
             Child::DynamicCall => self.call(parent, child, has_next, true),
             Child::Call => self.call(parent, child, has_next, false),
             Child::Plain => self.plain(parent, child),
-            Child::Text => self.eval_text_node(parent, child),
+            Child::Text => self.eval_text_node(parent, child, eval_comments),
+            Child::Comment => self.comment(parent, child, eval_comments),
             Child::Other => {
                 self.append(parent, child);
                 Ok(())
@@ -462,21 +479,27 @@ impl<'o> Ctx<'o> {
                 None => Child::Plain,
             },
             Some(Node::Text(_)) => Child::Text,
-            Some(Node::Comment(_) | Node::CData(_) | Node::Pi { .. }) | None => Child::Other,
+            Some(Node::Comment(_)) => Child::Comment,
+            Some(Node::CData(_) | Node::Pi { .. }) | None => Child::Other,
         }
     }
 
     /// Evaluates the text node `id` in place and makes it the last child of
-    /// `parent`.
+    /// `parent`; evaluated text that is not blank turns `eval_comments`
+    /// off.
     fn eval_text_node(
         &mut self,
         parent: NodeId,
         id: NodeId,
+        eval_comments: &mut bool,
     ) -> Result<(), ExpandError> {
         if let Some(Node::Text(data)) = self.doc.node_mut(id) {
             let data = std::mem::take(data);
             let evaluated = text::eval_string(self, &data)?;
             self.produced(evaluated.len())?;
+            if !comments::is_blank(&evaluated) {
+                *eval_comments = false;
+            }
             if let Some(Node::Text(slot)) = self.doc.node_mut(id) {
                 *slot = evaluated;
             }

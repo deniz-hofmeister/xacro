@@ -47,6 +47,7 @@ Where a landed milestone deviates from the text below, the code and this list wi
 - **07** `SiblingDefault` is checked when the default is used (§2.8.4 step 5), on the identifiers of each `${…}` the default evaluates, as `expr::lex` reads its source once evaluated as text: so a sibling named next to or through a `$(…)` (`${a + $(arg n)}`, `$(arg ${a})`, `${$(arg n)}` with `n` = `a`) is caught; the expressions of properties the default resolves are not checked. A forward of an upstream global no table defines is `ShadowedGlobal` with or without a default (no global resolves yet).
 - **07** `xacro:call` with an empty `macro` is `MissingAttribute`; a computed name that no macro can have (empty, reserved, dotted, `xacro:`-prefixed) is `InvalidMacroName`. `xacro:insert_block` rejects attributes other than `name` (namespace declarations included) and content; `xacro:macro` accepts `xmlns:*`. Non-whitespace text, CDATA and processing instructions among a call's expanded children are `UnexpectedContent`.
 - **07** An error leaves the macro stack as it was, so `Location::macros` names the calls in progress; a call's frame is pushed after its arguments are bound.
+- **08** K3: `InvalidComment` is raised when the comment is evaluated. Upstream fails on `--` only when writing, so not at all for an evaluated comment a later xacro tag removes; here that is an error too. Blank text (which keeps comment evaluation on) is what Python's `str.strip()` empties: Unicode whitespace plus `\x1c`–`\x1f`.
 
 ## Citation keys
 
