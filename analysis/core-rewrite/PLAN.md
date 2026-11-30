@@ -7,6 +7,20 @@ This is the final, implementation-ready plan. It supersedes `plan/PLAN.md` (v2).
 
 It is self-contained. An implementer needs this file, the repository and the brief of their milestone (`plan/briefs/NN-*.md`).
 
+## As-built amendments
+
+Where a landed milestone deviates from the text below, the code and this list win.
+
+- **01** `NodeId` wraps `usize` (not `u32`), so pushing a node cannot fail.
+- **01** XD10: an evaluated `$(…)` body containing any `$`, `(` or `)` is `InvalidSubstitution` (upstream rejects all three), not only `$(` or `)`.
+- **01** `XacroOptions` stores package directories as validated UTF-8 text.
+- **01** The scoped push/pop helper for `Ctx.files` lands in 10 with its first user.
+- **01** `InvalidExpression.text` carries the whole text being evaluated.
+- **01** §2.3: for string input only, the reader sets `ignore_invalid_encoding_declarations(true)` so a non-UTF-8 declaration surfaces as `UnsupportedEncoding`.
+- **01** §2.5 rule 6: an empty processing instruction is written `<?target ?>`, as upstream does (R5).
+- **01** Processing-instruction data is stored without its leading whitespace.
+- **01** The namespace limit is tested with declarations on one element; nested ones would hit `XmlTooDeep` first.
+
 ## Citation keys
 
 - Upstream: `U/` = `/tmp/claude-1000/-home-deniz-repos-other-xacro/2f4ef362-c347-47a6-b264-e40c165dd85c/scratchpad/upstream/xacro`, ros/xacro branch `ros2` at **da4b384**.
@@ -607,7 +621,7 @@ Iterative (explicit stack). Output is a `String`.
    - Otherwise `>\n`; each child except Text that is empty or whitespace-only (`char::is_whitespace`) at indent `ind + "  "`; then `ind</qname>\n`.
 4. Text child in the multi-child case: `ind2 + escaped(data) + \n` (data written as is, not stripped).
 5. Comment: `ind<!--data-->\n`. A comment whose data contains `--` or ends with `-` cannot be written (K3; caught at evaluation).
-6. PI: `ind<?target data?>\n` (`<?target?>` when data is empty).
+6. PI: `ind<?target data?>\n`; the space is written even when data is empty (`<?target ?>`), as upstream does.
 7. CDATA: `<![CDATA[data]]>` raw, no indent, no newline.
 8. Escaping: text and attributes replace `&`→`&amp;`, `<`→`&lt;`, `"`→`&quot;`, `>`→`&gt;`; attributes additionally `\n`→`&#10;`, `\r`→`&#13;`, `\t`→`&#9;` (XO5).
 9. No banner (R5).

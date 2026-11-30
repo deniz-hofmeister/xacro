@@ -8,27 +8,43 @@ Releases up to and including 0.1.3 predate this file.
 
 ## [Unreleased]
 
+The processing core is being rewritten: expansion is a single in-order pass
+over the crate's own XML document model. Every `xacro:` element is still
+reported as an undefined macro and every `${…}` expression as unsupported
+until its feature lands.
+
+### Breaking
+
+- New API. `process_file(path, &options)` and
+  `process_str(source, base_dir, &options)` return an `Expansion` (the XML
+  text plus `diagnostics()`) instead of a `String` or writing a file.
+  `process_str` requires an absolute `base_dir`.
+- `XacroError` is a struct `{ location, error }`: `location` lists the files
+  (and later macro calls) being expanded, and `error` is the flat,
+  `#[non_exhaustive]` `ExpandError`, whose variants carry no types of other
+  crates.
+- `XacroOptions` has private fields and is built with
+  `XacroOptions::without_environment()`, `insert_arg` and the fallible
+  `insert_package` (absolute, UTF-8 paths only; `OptionsError`).
+- The public modules `error`, `features`, `processor`, `types` and `utils` and
+  `XacroProcessor` are removed.
+- The `xmltree` dependency is removed; `xml` (xml-rs) reads the input.
+- Output uses upstream xacro's pretty-print layout (two-space indent,
+  attributes sorted by name) without the banner comment.
+- Edition 2024; the minimum supported Rust version is 1.85.
+
 ### Added
 
-- `process_str(source, base_dir, options)`: expands xacro source text,
-  resolving relative includes against `base_dir`. `XacroOptions` carries
-  `$(arg)` values and `$(find)` package roots; the expansion does not read
-  them yet.
-- Macro expansion: `xacro:macro` definitions are collected, calls are
-  expanded with their parameters substituted, and the definitions are removed
-  from the output. The expansion still prints its intermediate documents to
-  stdout.
-- `XacroError::MissingParameter { macro_name, param }`.
+- `$(arg name)`, `$(find package)` and `$(cwd)` substitution.
+  `Warning::UnusedArgument` reports arguments the document never reads.
+- Malformed XML, document type declarations, non-UTF-8 encoding declarations
+  in `process_str` input, `xacro:` attributes on ordinary elements and a
+  `xacro:` root element are errors. XML nesting and in-scope namespace
+  bindings are limited to 256 each.
 - The in-scope tests of the upstream ROS 2 xacro suite, ported with their
-  fixtures (BSD-3-Clause). They specify the target feature set; most fail
-  until their features land.
-
-### Changed
-
-- `XacroError::Macro` is renamed to `XacroError::UndefinedMacro`.
-- `xmltree` is bumped from 0.11 to 0.12. `XacroError::Xml` and
-  `XacroError::XmlWrite` carry its error types, so this is a breaking change
-  for code that names them.
+  fixtures (BSD-3-Clause) into one test crate that re-parses output with an
+  independent parser and asserts error variants. They specify the target
+  feature set; most fail until their features land.
 
 ### Removed
 

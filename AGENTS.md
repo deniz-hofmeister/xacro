@@ -50,7 +50,7 @@ no. Concretely:
   robotics without those runtimes is the crate's reason to exist. A check
   that needs the upstream implementation as a reference runs outside the
   repository, is announced to the maintainer first, and leaves nothing behind.
-- No new dependencies without maintainer approval. `xmltree` and `thiserror`
+- No new dependencies without maintainer approval. `xml` and `thiserror`
   are the runtime dependency list. (The `[dev-dependencies]` are expected and
   do not contradict this.)
 - The README **Non-Goals** section is load-bearing. Do not implement anything
@@ -147,13 +147,8 @@ copy a pattern from the existing code that this file forbids.
 
 - The ported upstream tests specify the target feature set; most of them fail
   until their features land. A feature is done when its ported tests pass.
-- `clippy::pedantic` and `missing_docs` are not enabled yet, `cargo fmt --check`
-  reports differences, and the gate does not pass.
-- Library code prints (`println!` in the macro expansion) and unwraps; the
-  `if`/`unless`, loop, and element processors pass their input through.
-- `xml` is a runtime dependency but only the test harness uses it.
-- Edition 2021 with no declared `rust-version`; transforms, its sibling crate,
-  is on edition 2024 with a CI-verified MSRV.
+- The gate does not pass until every ported upstream test is green (core
+  rewrite on `feature/core-rewrite`).
 
 ## API stability
 

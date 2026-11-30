@@ -10,38 +10,18 @@ A xml preprocessor for xacro files to generate URDF files
 
 [API reference](https://docs.rs/xacro) · [Changelog](CHANGELOG.md)
 
-## WIP
-Placeholder for the future xacro preprocessing tool.
-Reference: https://github.com/ros/xacro/wiki
+## Status
 
-## TODO
-The following functionality shall be implemented:
-- [ ] macro
-- [X] include
-- [ ] insert_block
-- [X] property
-- [ ] element
-- [ ] if
-- [ ] unless
-- [ ] loop
-
-These seem like the core functionalities required for proper xacro file handling.
-
-The following might be implemented:
-- [ ] load_yaml, unsure if yaml & xacro split is the right way to do things. Why not have a xacro with the properties?
-- [ ] eval-comments, not sure how useful this will be vs the amount of effort required to implement this.
-
-Fundamentally these feel like scope creep or nice-to-haves
-
-If needed, the following alternative can be developed
-- [ ] Rust-based evaluation / mathematical expressions, to match the python evaluation
+The processing core is being rewritten on `feature/core-rewrite`, so the
+crate covers only part of xacro yet. See the [changelog](CHANGELOG.md) for
+what is implemented so far.
 
 ## Non-Goals
 
 The following are outside this crate's scope:
 
-- Python-based evaluation
-- Rospack-based evaluation
+- Embedding or running a Python interpreter (`${…}` expressions are a closed, documented subset evaluated in Rust)
+- ROS package lookup through ament or rospack (`$(find)` uses caller-supplied absolute package paths)
 - Windows compatibility
 
 This package is meant to be as dependency free as possible, so no Python or
