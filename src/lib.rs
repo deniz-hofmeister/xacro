@@ -3,15 +3,17 @@
 //! [`process_str`] take a document and [`XacroOptions`] and return the
 //! expanded XML in upstream xacro's pretty-print layout, or an
 //! [`XacroError`] saying where and why expansion stopped. The rewrite towards
-//! full ROS 2 xacro coverage is in progress: `$(arg)`, `$(find)` and
-//! `$(cwd)` are substituted, and `${…}` expressions over numbers, strings,
-//! bools and `None` are evaluated with Python's semantics (bools are written
-//! `true` / `false`, floats as Python's `repr`). `xacro:property` defines
+//! full ROS 2 xacro coverage is in progress: `$(arg)`, `$(find)`, `$(cwd)`,
+//! and `$(env)` / `$(optenv)` from the variables the options provide are
+//! substituted, and `${…}` expressions over numbers, strings, bools and
+//! `None` are evaluated with Python's semantics (bools are written `true` /
+//! `false`, floats as Python's `repr`), `xacro.arg(name)` included.
+//! `xacro:arg` declares argument defaults; `xacro:property` defines
 //! properties, evaluated lazily, that expressions read; `xacro:if` /
 //! `xacro:unless` keep or drop their content; `xacro:macro` defines macros
 //! that `<xacro:NAME>` and `xacro:call` expand, with parameters, defaults
-//! and blocks for `xacro:insert_block`. `xacro:include`, `xacro:arg`,
-//! `xacro:element` and `xacro:attribute` are still undefined macros.
+//! and blocks for `xacro:insert_block`. `xacro:include`, `xacro:element`
+//! and `xacro:attribute` are still undefined macros.
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 #![warn(missing_debug_implementations)]

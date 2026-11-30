@@ -163,11 +163,14 @@ fn is_takes_only_none_on_its_right() {
 }
 
 #[test]
-fn complete_calls_subscripts_and_displays_are_unsupported() {
+fn complete_subscripts_displays_and_non_positional_arguments_are_unsupported() {
     for (source, construct) in [
-        ("f(1, x=2)", "call"),
-        ("max(1, 2)", "call"),
-        ("a.b()", "call"),
+        ("f(1, x=2)", "keyword argument"),
+        ("f(x=(1))", "keyword argument"),
+        ("f(*a)", "starred argument"),
+        ("f(1, **a)", "starred argument"),
+        ("f(x for x in y)", "generator"),
+        ("g(f(x=1))", "keyword argument"),
         ("a[0]", "subscript"),
         ("a[1:2]", "subscript"),
         ("[1, 2]", "list display"),
@@ -184,11 +187,73 @@ fn complete_calls_subscripts_and_displays_are_unsupported() {
     }
 }
 
+fn call(
+    function: Expr,
+    args: Vec<Expr>,
+) -> Expr {
+    Expr::Call {
+        function: Box::new(function),
+        args,
+    }
+}
+
+#[test]
+fn calls_take_positional_arguments() {
+    assert_eq!(ast("f()"), Ok(call(name("f"), vec![])));
+    assert_eq!(ast("f(1,)"), Ok(call(name("f"), vec![int(1)])));
+    assert_eq!(
+        ast("f(1, a + 2)"),
+        Ok(call(
+            name("f"),
+            vec![int(1), arith(Arith::Add, name("a"), int(2))]
+        ))
+    );
+    let member = Expr::Attribute {
+        value: Box::new(name("xacro")),
+        name: "arg".into(),
+    };
+    assert_eq!(
+        ast("xacro.arg('a')"),
+        Ok(call(member, vec![Expr::Literal(Value::Str("a".into()))]))
+    );
+}
+
+#[test]
+fn calls_chain_and_bind_tighter_than_operators() {
+    assert_eq!(
+        ast("f(1)(2)"),
+        Ok(call(call(name("f"), vec![int(1)]), vec![int(2)]))
+    );
+    assert_eq!(
+        ast("-f(1)**2"),
+        Ok(Expr::Negate(Box::new(arith(
+            Arith::Pow,
+            call(name("f"), vec![int(1)]),
+            int(2)
+        ))))
+    );
+}
+
+#[test]
+fn call_arguments_nest_up_to_the_limit() {
+    let nested = |depth: usize| format!("{}1{}", "f(".repeat(depth), ")".repeat(depth));
+    assert!(ast(&nested(MAX_EXPR_DEPTH)).is_ok());
+    assert_eq!(ast(&nested(MAX_EXPR_DEPTH + 1)), Err(ExprError::TooDeep));
+    let chained = |count: usize| format!("f{}", "()".repeat(count));
+    assert!(ast(&chained(MAX_EXPR_DEPTH)).is_ok());
+    assert_eq!(ast(&chained(MAX_EXPR_DEPTH + 1)), Err(ExprError::TooDeep));
+}
+
 #[test]
 fn an_unclosed_or_mismatched_bracket_is_a_syntax_error() {
     for (source, offset) in [
         ("{", 1),
         ("f(1", 3),
+        ("f(1,", 4),
+        ("f(x=1", 5),
+        ("f(1 2)", 4),
+        ("f(,)", 2),
+        ("f(1,,)", 4),
         ("[1, 2", 5),
         ("(1, 2", 5),
         ("a[0)", 3),

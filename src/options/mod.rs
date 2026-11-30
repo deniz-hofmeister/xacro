@@ -6,14 +6,15 @@ pub use error::OptionsError;
 
 use std::{collections::BTreeMap, path::PathBuf};
 
-/// Inputs an expansion reads besides the document: `$(arg)` values and
-/// `$(find)` package directories.
+/// Inputs an expansion reads besides the document: `$(arg)` values,
+/// `$(find)` package directories and, optionally, the environment variables
+/// `$(env)` and `$(optenv)` read.
 ///
 /// Apart from the operating system resolving a relative
 /// [`process_file`](crate::process_file) path against the working directory,
-/// expansion reads nothing from the process: no environment variable and no
-/// ROS package index. Every value a document can reach from outside comes
-/// from here.
+/// expansion reads nothing from the process: not its environment and no ROS
+/// package index. Every value a document can reach from outside comes from
+/// here.
 ///
 /// # Examples
 ///
@@ -41,6 +42,9 @@ pub struct XacroOptions {
     /// Text of each package directory, by package name; always an absolute
     /// path that is valid UTF-8.
     packages: BTreeMap<String, String>,
+    /// The variables `$(env)` and `$(optenv)` read, by name; `None` when
+    /// they are not provided.
+    environment: Option<BTreeMap<String, String>>,
 }
 
 impl XacroOptions {
@@ -52,14 +56,56 @@ impl XacroOptions {
         Self {
             args: BTreeMap::new(),
             packages: BTreeMap::new(),
+            environment: None,
         }
     }
 
-    /// Sets the value `$(arg name)` expands to, replacing any value set
-    /// before for the same name.
+    /// Options with no arguments and no packages, under which `$(env)` and
+    /// `$(optenv)` read exactly the variables `vars`; of two variables with
+    /// the same name, the later one counts.
     ///
-    /// An argument no expansion reads produces a
-    /// [`Warning::UnusedArgument`](crate::Warning::UnusedArgument).
+    /// The process environment is never read: pass `std::env::vars()` to
+    /// mirror it (that iterator panics on a variable that is not valid
+    /// Unicode).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use xacro::XacroOptions;
+    ///
+    /// let options = XacroOptions::with_environment([("ROBOT", "r2")]);
+    /// let expansion = xacro::process_str(
+    ///     r#"<robot name="$(env ROBOT)" model="$(optenv MODEL default model)"/>"#,
+    ///     "/",
+    ///     &options,
+    /// )
+    /// .unwrap();
+    /// assert!(
+    ///     expansion
+    ///         .xml()
+    ///         .contains(r#"<robot model="default model" name="r2"/>"#)
+    /// );
+    /// ```
+    #[must_use]
+    pub fn with_environment<K: Into<String>, V: Into<String>>(
+        vars: impl IntoIterator<Item = (K, V)>
+    ) -> Self {
+        let environment = vars
+            .into_iter()
+            .map(|(name, value)| (name.into(), value.into()))
+            .collect();
+        Self {
+            environment: Some(environment),
+            ..Self::without_environment()
+        }
+    }
+
+    /// Sets the value `$(arg name)` and `xacro.arg(name)` read, replacing
+    /// any value set before for the same name; it takes precedence over the
+    /// `default` of a `xacro:arg` declaring the name.
+    ///
+    /// An argument that no `xacro:arg` declares and no expansion reads
+    /// produces a [`Warning::UnusedArgument`](crate::Warning::UnusedArgument).
     pub fn insert_arg(
         &mut self,
         name: impl Into<String>,
@@ -109,6 +155,11 @@ impl XacroOptions {
         name: &str,
     ) -> Option<&str> {
         self.packages.get(name).map(String::as_str)
+    }
+
+    /// The variables `$(env)` and `$(optenv)` read, if provided.
+    pub(crate) fn environment(&self) -> Option<&BTreeMap<String, String>> {
+        self.environment.as_ref()
     }
 }
 

@@ -537,7 +537,8 @@ pub enum ExpandError {
     NotBoolean {
         /// The condition as written.
         condition: String,
-        /// The value it evaluated to.
+        /// The text of the value it evaluated to, or the value's type name
+        /// when it has no text.
         value: String,
     },
     /// The document called `xacro.fatal`.
@@ -554,7 +555,8 @@ pub enum ExpandError {
         /// The message the document gave.
         message: String,
     },
-    /// `$(arg name)` names an argument that is not defined.
+    /// `$(arg name)` or `xacro.arg(name)` names an argument that neither the
+    /// options nor an earlier `xacro:arg` define.
     #[error("argument {name} is not defined")]
     #[non_exhaustive]
     UndefinedArg {

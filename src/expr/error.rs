@@ -66,7 +66,7 @@ pub(crate) enum ExprError {
     },
     /// A condition's value is not a boolean.
     NotBoolean {
-        /// The value's text.
+        /// The value's text, or its type name when it has no text.
         value: String,
     },
     /// Resolving a name failed, as when the text of a lazily evaluated

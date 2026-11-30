@@ -56,7 +56,7 @@ pub struct Diagnostic {
 pub enum Warning {
     /// An argument set with
     /// [`XacroOptions::insert_arg`](crate::XacroOptions::insert_arg) was
-    /// never read by the document.
+    /// neither declared by a `xacro:arg` nor read by the document.
     #[non_exhaustive]
     UnusedArgument {
         /// The argument name.

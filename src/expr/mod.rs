@@ -52,6 +52,18 @@ pub(crate) trait Env {
         &mut self,
         bytes: usize,
     ) -> Result<(), ExpandError>;
+
+    /// The value of the argument `name`, for `xacro.arg(name)`; reading it
+    /// marks the argument used.
+    ///
+    /// # Errors
+    ///
+    /// Any error reading the argument meets, such as it being undefined;
+    /// the evaluation passes it on unchanged.
+    fn arg(
+        &mut self,
+        name: &str,
+    ) -> Result<String, ExpandError>;
 }
 
 /// Evaluates the expression `source`, ignoring surrounding whitespace, with

@@ -48,6 +48,10 @@ Where a landed milestone deviates from the text below, the code and this list wi
 - **07** `xacro:call` with an empty `macro` is `MissingAttribute`; a computed name that no macro can have (empty, reserved, dotted, `xacro:`-prefixed) is `InvalidMacroName`. `xacro:insert_block` rejects attributes other than `name` (namespace declarations included) and content; `xacro:macro` accepts `xmlns:*`. Non-whitespace text, CDATA and processing instructions among a call's expanded children are `UnexpectedContent`.
 - **07** An error leaves the macro stack as it was, so `Location::macros` names the calls in progress; a call's frame is pushed after its arguments are bound.
 - **08** K3: `InvalidComment` is raised when the comment is evaluated. Upstream fails on `--` only when writing, so not at all for an evaluated comment a later xacro tag removes; here that is an error too. Blank text (which keeps comment evaluation on) is what Python's `str.strip()` empties: Unicode whitespace plus `\x1c`–`\x1f`.
+- **09** No `ArgState.caller` field: `used` means declared by a `xacro:arg` or read; a default stored by `xacro:arg` is inserted as used, so `UnusedArgument` reports exactly the caller arguments neither declared nor read.
+- **09** `xacro:arg` with element, CDATA, processing-instruction or non-whitespace text content is `UnexpectedContent` (upstream drops it). `xmlns:*` on it is exempt, as W1 says: it has no content a declaration could bind.
+- **09** `Value::is_true` became the fallible `Value::truth()` (a module or function has no truth value). `Value::Module`/`Value::Builtin` exist; every `xacro.*` member other than `arg` is `UnsupportedConstruct` until its milestone. A wrong argument count or type for `xacro.arg` is `TypeMismatch`.
+- **09** `with_environment` takes `Into<String>` pairs; passing `std::env::vars()` panics in std on a non-Unicode variable, which its rustdoc states. Flag for the maintainer whether OS strings should be accepted.
 
 ## Citation keys
 

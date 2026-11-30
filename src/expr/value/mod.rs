@@ -1,6 +1,9 @@
 //! Expression values and Python's arithmetic and comparison on them.
 
-use super::{ExprError, MAX_STRING_BYTES};
+use super::{
+    ExprError, MAX_STRING_BYTES,
+    builtins::{Builtin, Module},
+};
 use std::{borrow::Cow, cmp::Ordering, rc::Rc};
 
 /// A finite `f64`; the only way to build one is the checked [`Finite::new`].
@@ -34,6 +37,10 @@ pub(crate) enum Value {
     Float(Finite),
     /// A string.
     Str(Rc<str>),
+    /// A module, such as `xacro`.
+    Module(Module),
+    /// A built-in function, such as `xacro.arg`.
+    Builtin(Builtin),
 }
 
 impl Value {
@@ -46,19 +53,26 @@ impl Value {
             Self::Int(_) => "int",
             Self::Float(_) => "float",
             Self::Str(_) => "str",
+            Self::Module(_) => "module",
+            Self::Builtin(_) => "builtin_function_or_method",
         }
     }
 
     /// The value's truth in Python: `None`, `False`, zero and the empty
-    /// string are false, everything else is true.
-    #[must_use]
-    pub(crate) fn is_true(&self) -> bool {
+    /// string are false, every other number and string is true.
+    ///
+    /// # Errors
+    ///
+    /// [`ExprError::TypeMismatch`] for a module or a function, which Python
+    /// would hold true merely for being an object.
+    pub(crate) fn truth(&self) -> Result<bool, ExprError> {
         match self {
-            Self::None => false,
-            Self::Bool(value) => *value,
-            Self::Int(value) => *value != 0,
-            Self::Float(value) => value.get() != 0.0,
-            Self::Str(value) => !value.is_empty(),
+            Self::None => Ok(false),
+            Self::Bool(value) => Ok(*value),
+            Self::Int(value) => Ok(*value != 0),
+            Self::Float(value) => Ok(value.get() != 0.0),
+            Self::Str(value) => Ok(!value.is_empty()),
+            Self::Module(_) | Self::Builtin(_) => Err(mismatch("truth value", &[self])),
         }
     }
 }
@@ -175,7 +189,7 @@ fn number(value: &Value) -> Option<Result<f64, ExprError>> {
     match value {
         Value::Int(n) => Some(exact_f64(*n)),
         Value::Float(x) => Some(Ok(x.get())),
-        Value::None | Value::Bool(_) | Value::Str(_) => None,
+        Value::None | Value::Bool(_) | Value::Str(_) | Value::Module(_) | Value::Builtin(_) => None,
     }
 }
 
@@ -189,7 +203,9 @@ pub(crate) fn negate(value: &Value) -> Result<Value, ExprError> {
     match value {
         Value::Int(n) => n.checked_neg().map(Value::Int).ok_or(ExprError::Overflow),
         Value::Float(x) => float(-x.get()),
-        Value::None | Value::Bool(_) | Value::Str(_) => Err(mismatch("unary -", &[value])),
+        Value::None | Value::Bool(_) | Value::Str(_) | Value::Module(_) | Value::Builtin(_) => {
+            Err(mismatch("unary -", &[value]))
+        }
     }
 }
 
@@ -201,7 +217,9 @@ pub(crate) fn negate(value: &Value) -> Result<Value, ExprError> {
 pub(crate) fn plus(value: &Value) -> Result<Value, ExprError> {
     match value {
         Value::Int(_) | Value::Float(_) => Ok(value.clone()),
-        Value::None | Value::Bool(_) | Value::Str(_) => Err(mismatch("unary +", &[value])),
+        Value::None | Value::Bool(_) | Value::Str(_) | Value::Module(_) | Value::Builtin(_) => {
+            Err(mismatch("unary +", &[value]))
+        }
     }
 }
 
@@ -386,7 +404,8 @@ fn floor_mod(
 }
 
 /// Python's `left == right`: numbers compare by exact value (bools as 0 and
-/// 1), strings by content, `None` only with `None`; other kinds are unequal.
+/// 1), strings by content, `None` only with `None`, a module or function
+/// only with itself; other kinds are unequal.
 pub(crate) fn equals(
     left: &Value,
     right: &Value,
@@ -395,6 +414,8 @@ pub(crate) fn equals(
     match (&*left, &*right) {
         (Value::None, Value::None) => true,
         (Value::Str(a), Value::Str(b)) => a == b,
+        (Value::Module(a), Value::Module(b)) => a == b,
+        (Value::Builtin(a), Value::Builtin(b)) => a == b,
         (Value::Int(a), Value::Int(b)) => a == b,
         (Value::Float(a), Value::Float(b)) => {
             a.get().partial_cmp(&b.get()) == Some(Ordering::Equal)

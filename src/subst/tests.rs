@@ -102,6 +102,77 @@ fn env_and_optenv_check_their_arity() {
     }
 }
 
+/// Substitutes `body` with the environment `HOME` (`/home/r`), `EMPTY`
+/// (empty) and `LOOP` (`$(env HOME)`).
+fn subst_env(body: &str) -> Result<String, ExpandError> {
+    let options = XacroOptions::with_environment([
+        ("HOME", "/home/r"),
+        ("EMPTY", ""),
+        ("LOOP", "$(env HOME)"),
+    ]);
+    substitute(body, &mut args(&[]), &options, None)
+}
+
+#[test]
+fn env_yields_the_value_of_the_provided_variable() {
+    assert_eq!(subst_env("env HOME"), Ok("/home/r".into()));
+    assert_eq!(subst_env(" env\tEMPTY "), Ok(String::new()));
+}
+
+#[test]
+fn env_of_a_variable_the_environment_lacks_is_an_error() {
+    assert_eq!(
+        subst_env("env PATH"),
+        Err(ExpandError::UndefinedEnv {
+            name: "PATH".into()
+        })
+    );
+    // Names are case-sensitive.
+    assert_eq!(
+        subst_env("env home"),
+        Err(ExpandError::UndefinedEnv {
+            name: "home".into()
+        })
+    );
+}
+
+#[test]
+fn optenv_yields_the_variable_when_provided() {
+    assert_eq!(subst_env("optenv HOME"), Ok("/home/r".into()));
+    assert_eq!(subst_env("optenv HOME fallback"), Ok("/home/r".into()));
+    assert_eq!(subst_env("optenv EMPTY fallback"), Ok(String::new()));
+}
+
+#[test]
+fn optenv_joins_its_default_words_with_single_spaces() {
+    assert_eq!(subst_env("optenv PATH"), Ok(String::new()));
+    assert_eq!(subst_env("optenv PATH a"), Ok("a".into()));
+    assert_eq!(subst_env("optenv PATH  a\t b\n\nc "), Ok("a b c".into()));
+}
+
+#[test]
+fn env_and_optenv_check_their_arity_with_an_environment() {
+    for body in ["env", "env HOME HOME", "optenv"] {
+        assert_eq!(subst_env(body), invalid(body));
+    }
+}
+
+#[test]
+fn an_environment_value_containing_a_substitution_is_an_error() {
+    for body in ["env LOOP", "optenv LOOP"] {
+        assert_eq!(subst_env(body), invalid(body), "{body}");
+    }
+}
+
+#[test]
+fn env_and_optenv_do_not_read_arguments_or_packages() {
+    assert_eq!(subst("optenv a"), Err(ExpandError::EnvironmentNotProvided));
+    assert_eq!(
+        subst_env("env pkg"),
+        Err(ExpandError::UndefinedEnv { name: "pkg".into() })
+    );
+}
+
 #[test]
 fn cwd_is_the_normalised_base_directory() {
     let mut args = args(&[]);

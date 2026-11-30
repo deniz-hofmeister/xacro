@@ -165,3 +165,63 @@ fn an_argument_nothing_reads_is_a_warning() {
     );
     assert_eq!(diagnostic.location.files, [None]);
 }
+
+#[test]
+fn with_environment_supplies_env_and_optenv() {
+    let mut options = XacroOptions::with_environment([("ROBOT", "r2")]);
+    options.insert_arg("unused", "1");
+    let expansion = process_str(
+        r#"<robot name="$(env ROBOT)" model="$(optenv MODEL astro mech)"/>"#,
+        "/",
+        &options,
+    )
+    .unwrap();
+    assert_eq!(
+        expansion.xml(),
+        "<?xml version=\"1.0\" ?>\n<robot model=\"astro mech\" name=\"r2\"/>\n"
+    );
+    // The environment is no argument: only `unused` is reported.
+    assert_eq!(expansion.diagnostics().len(), 1);
+}
+
+#[test]
+fn env_of_a_variable_not_provided_is_an_error() {
+    let options = XacroOptions::with_environment([("ROBOT", "r2")]);
+    let err = process_str(r#"<robot name="$(env HOME)"/>"#, "/", &options).unwrap_err();
+    assert!(matches!(
+        err.error,
+        ExpandError::UndefinedEnv { ref name, .. } if name == "HOME"
+    ));
+    assert_eq!(
+        err.error.to_string(),
+        "environment variable HOME is not set"
+    );
+}
+
+#[test]
+fn env_without_an_environment_is_an_error() {
+    let options = XacroOptions::without_environment();
+    for source in [
+        r#"<robot name="$(env HOME)"/>"#,
+        r#"<robot name="$(optenv HOME r)"/>"#,
+    ] {
+        let err = process_str(source, "/", &options).unwrap_err();
+        assert!(
+            matches!(err.error, ExpandError::EnvironmentNotProvided),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn a_declared_argument_is_not_reported_unused() {
+    let mut options = XacroOptions::without_environment();
+    options.insert_arg("width", "2");
+    let expansion = process_str(
+        r#"<robot xmlns:xacro="http://www.ros.org/wiki/xacro"><xacro:arg name="width" default="1"/></robot>"#,
+        "/",
+        &options,
+    )
+    .unwrap();
+    assert_eq!(expansion.diagnostics(), []);
+}

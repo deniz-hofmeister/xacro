@@ -1,6 +1,10 @@
 //! The `$(…)` substitution commands.
 
-use crate::{ExpandError, XacroOptions, engine::ArgState, path};
+use crate::{
+    ExpandError, XacroOptions,
+    engine::{self, ArgState},
+    path,
+};
 use std::{collections::BTreeMap, path::Path};
 
 /// Substitutes the body of one `$(…)`, already evaluated.
@@ -8,8 +12,11 @@ use std::{collections::BTreeMap, path::Path};
 /// `cwd` alone (no surrounding whitespace) is `base_dir`, lexically
 /// normalised. Otherwise the body splits at whitespace into a command and
 /// its arguments: `arg NAME` is the argument's value and marks it used,
-/// `find PKG` is the package directory's text, and `env` / `optenv` read the
-/// environment, which the options do not provide.
+/// `find PKG` is the package directory's text, `env VAR` is the value of
+/// the variable `VAR` in the environment the options provide, and
+/// `optenv VAR DEFAULT…` is that value too or, when the environment lacks
+/// `VAR`, the words after `VAR` joined by single spaces (empty without
+/// any).
 ///
 /// # Errors
 ///
@@ -18,9 +25,10 @@ use std::{collections::BTreeMap, path::Path};
 ///   `$(`, and a wrong number of arguments;
 /// - [`ExpandError::CwdUnavailable`] for `cwd` without `base_dir`, and
 ///   [`ExpandError::NonUtf8Path`] when `base_dir` is not valid UTF-8;
-/// - [`ExpandError::UndefinedArg`], [`ExpandError::UndefinedPackage`] for a
-///   name with no value;
-/// - [`ExpandError::EnvironmentNotProvided`] for `env` and `optenv`;
+/// - [`ExpandError::UndefinedArg`], [`ExpandError::UndefinedPackage`] and,
+///   for `env`, [`ExpandError::UndefinedEnv`] for a name with no value;
+/// - [`ExpandError::EnvironmentNotProvided`] for `env` and `optenv` when the
+///   options provide no environment;
 /// - [`ExpandError::UnsupportedSubstitution`] for `dirname` and `eval`, and
 ///   [`ExpandError::UnknownSubstitution`] for any other command.
 pub(crate) fn substitute(
@@ -45,22 +53,27 @@ pub(crate) fn substitute(
     let command = words.next().ok_or_else(invalid)?;
     let arguments: Vec<&str> = words.collect();
     let value = match (command, arguments.as_slice()) {
-        ("arg", [name]) => {
-            let state = args
-                .get_mut(*name)
-                .ok_or_else(|| ExpandError::UndefinedArg {
-                    name: (*name).into(),
-                })?;
-            state.used = true;
-            state.value.clone()
-        }
+        ("arg", [name]) => engine::read_arg(args, name)?,
         ("find", [name]) => options
             .package(name)
             .ok_or_else(|| ExpandError::UndefinedPackage {
                 name: (*name).into(),
             })?
             .into(),
-        ("env", [_]) | ("optenv", [_, ..]) => return Err(ExpandError::EnvironmentNotProvided),
+        ("env", [name]) => options
+            .environment()
+            .ok_or(ExpandError::EnvironmentNotProvided)?
+            .get(*name)
+            .ok_or_else(|| ExpandError::UndefinedEnv {
+                name: (*name).into(),
+            })?
+            .clone(),
+        ("optenv", [name, default @ ..]) => options
+            .environment()
+            .ok_or(ExpandError::EnvironmentNotProvided)?
+            .get(*name)
+            .cloned()
+            .unwrap_or_else(|| default.join(" ")),
         ("arg" | "find" | "env" | "optenv", _) => return Err(invalid()),
         ("dirname" | "eval", _) => {
             return Err(ExpandError::UnsupportedSubstitution {

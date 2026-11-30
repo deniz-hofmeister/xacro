@@ -9,10 +9,11 @@ Releases up to and including 0.1.3 predate this file.
 ## [Unreleased]
 
 The processing core is being rewritten: expansion is a single in-order pass
-over the crate's own XML document model. `xacro:include`, `xacro:arg`,
+over the crate's own XML document model. `xacro:include`,
 `xacro:element` and `xacro:attribute` are still reported as undefined
 macros, and every name in a `${…}` expression that no property
-defines as undefined or unsupported, until its feature lands.
+defines, other than the `xacro` module and its `arg` function, as undefined
+or unsupported, until its feature lands.
 
 ### Breaking
 
@@ -26,7 +27,8 @@ defines as undefined or unsupported, until its feature lands.
   crates. `ExpandError` and `Warning` already list every error and warning
   the rewrite reports; most are not produced yet.
 - `XacroOptions` has private fields and is built with
-  `XacroOptions::without_environment()`, `insert_arg` and the fallible
+  `XacroOptions::without_environment()` or
+  `XacroOptions::with_environment(vars)`, `insert_arg` and the fallible
   `insert_package` (absolute, UTF-8 paths only; `OptionsError`).
 - The public modules `error`, `features`, `processor`, `types` and `utils` and
   `XacroProcessor` are removed.
@@ -141,7 +143,24 @@ defines as undefined or unsupported, until its feature lands.
   chain takes at most 65 operands; strings hold at most 16 MiB.
 - The `libm` dependency, which makes float `**` independent of the host.
 - `$(arg name)`, `$(find package)` and `$(cwd)` substitution.
-  `Warning::UnusedArgument` reports arguments the document never reads.
+  `Warning::UnusedArgument` reports arguments that the document neither
+  declares with `xacro:arg` nor reads.
+- `xacro:arg` with `name` (evaluated) and `default`: the default is
+  evaluated as text and stored only when neither the caller nor an
+  earlier `xacro:arg` set the argument, so the first definition wins.
+  Content inside `xacro:arg`, which upstream drops, is an error. Comments
+  directly before it are removed, as upstream does.
+- `$(env VAR)` and `$(optenv VAR default…)` (the default being the
+  remaining words joined by single spaces) over the variables given to
+  `XacroOptions::with_environment`, never the process environment, so the
+  output depends only on the document and the options. `$(env)` of a
+  variable not given is an error (`UndefinedEnv`), and both are an error
+  under `XacroOptions::without_environment` (`EnvironmentNotProvided`).
+- Function calls with positional arguments in `${…}`, and the `xacro`
+  module with `xacro.arg(name)`, the argument's text as a string. Every
+  other `xacro.*` member, keyword and starred arguments are unsupported;
+  calling anything but a function is a type error, and so is the truth
+  value of a module or function.
 - Malformed XML, document type declarations, non-UTF-8 encoding declarations
   in `process_str` input, `xacro:` attributes on ordinary elements and a
   `xacro:` root element are errors. XML nesting and in-scope namespace

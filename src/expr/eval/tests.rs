@@ -17,6 +17,8 @@ struct Recorder {
     resolved: Vec<(String, usize)>,
     /// The sizes of the strings produced.
     produced: Vec<usize>,
+    /// The arguments read.
+    args: Vec<String>,
 }
 
 impl Env for Recorder {
@@ -35,6 +37,19 @@ impl Env for Recorder {
     ) -> Result<(), ExpandError> {
         self.produced.push(bytes);
         Ok(())
+    }
+
+    /// The argument `name` is `value of NAME`, except that `missing` is
+    /// undefined.
+    fn arg(
+        &mut self,
+        name: &str,
+    ) -> Result<String, ExpandError> {
+        self.args.push(name.into());
+        if name == "missing" {
+            return Err(ExpandError::UndefinedArg { name: name.into() });
+        }
+        Ok(format!("value of {name}"))
     }
 }
 
@@ -402,6 +417,148 @@ fn attribute_access_is_unsupported_after_its_value_evaluates() {
 }
 
 #[test]
+fn xacro_arg_reads_the_raw_text_of_the_argument() {
+    let source = "xacro.arg('a' + 'b') + xacro.arg('c')";
+    let mut env = Recorder::default();
+    let result = eval(
+        &parse(&lex(source).unwrap(), source.len()).unwrap(),
+        0,
+        &mut env,
+    );
+    assert_eq!(result, Ok(Value::Str("value of abvalue of c".into())));
+    assert_eq!(env.args, ["ab", "c"]);
+    // The text stays a string: no coercion to a number.
+    assert_eq!(
+        value("xacro.arg('x') - 1"),
+        Err(ExprError::TypeMismatch {
+            detail: "- on str and int".into()
+        })
+    );
+}
+
+#[test]
+fn xacro_arg_passes_on_the_error_of_reading_the_argument() {
+    assert_eq!(
+        value("xacro.arg('missing')"),
+        Err(ExprError::Resolve(Box::new(ExpandError::UndefinedArg {
+            name: "missing".into()
+        })))
+    );
+}
+
+#[test]
+fn xacro_arg_takes_exactly_one_string() {
+    for (source, detail) in [
+        ("xacro.arg()", "xacro.arg with 0 arguments, expected 1"),
+        (
+            "xacro.arg('a', 'b',)",
+            "xacro.arg with 2 arguments, expected 1",
+        ),
+        ("xacro.arg(1)", "xacro.arg on int"),
+        ("xacro.arg(None)", "xacro.arg on NoneType"),
+    ] {
+        assert_eq!(
+            value(source),
+            Err(ExprError::TypeMismatch {
+                detail: detail.into()
+            }),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn calling_anything_but_a_function_is_a_type_mismatch() {
+    for (source, type_name) in [
+        ("1()", "int"),
+        ("'f'('x')", "str"),
+        ("None()", "NoneType"),
+        ("xacro()", "module"),
+        ("xacro.arg('a')('b')", "str"),
+    ] {
+        assert_eq!(
+            value(source),
+            Err(ExprError::TypeMismatch {
+                detail: format!("call on {type_name}")
+            }),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn a_call_evaluates_the_function_then_its_arguments_in_order() {
+    // The callee fails first, before any argument is read.
+    let source = "nope(xacro.arg('a'))";
+    let mut env = Recorder::default();
+    let result = eval(
+        &parse(&lex(source).unwrap(), source.len()).unwrap(),
+        0,
+        &mut env,
+    );
+    assert_eq!(
+        result,
+        Err(ExprError::UndefinedName {
+            name: "nope".into()
+        })
+    );
+    assert_eq!(env.args, Vec::<String>::new());
+    // Arguments are read left to right; the call fails after them.
+    let source = "1(xacro.arg('a'), xacro.arg('b'))";
+    let mut env = Recorder::default();
+    eval(
+        &parse(&lex(source).unwrap(), source.len()).unwrap(),
+        0,
+        &mut env,
+    )
+    .unwrap_err();
+    assert_eq!(env.args, ["a", "b"]);
+}
+
+#[test]
+fn every_other_member_of_xacro_is_unsupported() {
+    for member in ["load_yaml", "tokenize", "message", "fatal", "nonexistent"] {
+        assert_eq!(
+            value(&format!("xacro.{member}('x')")),
+            Err(ExprError::Unsupported {
+                construct: format!("name xacro.{member}")
+            }),
+            "{member}"
+        );
+    }
+}
+
+#[test]
+fn modules_and_functions_have_no_truth_value_and_no_text() {
+    for source in [
+        "not xacro",
+        "xacro and 1",
+        "xacro.arg or 1",
+        "1 if xacro else 2",
+    ] {
+        assert!(
+            matches!(value(source), Err(ExprError::TypeMismatch { .. })),
+            "{source}"
+        );
+    }
+    for source in ["xacro", "xacro.arg"] {
+        let result = value(source).and_then(|value| text(&value));
+        assert!(
+            matches!(result, Err(ExprError::NotStringifiable { .. })),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn modules_and_functions_equal_only_themselves() {
+    assert_eq!(show("xacro == xacro"), "true");
+    assert_eq!(show("xacro.arg == xacro.arg"), "true");
+    assert_eq!(show("xacro == xacro.arg"), "false");
+    assert_eq!(show("xacro != 1"), "true");
+}
+
+#[test]
 fn operator_chains_nest_up_to_the_limit() {
     let sum = |terms: usize| vec!["1"; terms].join("+");
     assert_eq!(show(&sum(MAX_EXPR_DEPTH + 1)), "65");
@@ -441,6 +598,13 @@ fn a_failed_report_stops_the_evaluation() {
             _: usize,
         ) -> Result<(), ExpandError> {
             Err(ExpandError::SizeLimit { limit: 1 })
+        }
+
+        fn arg(
+            &mut self,
+            name: &str,
+        ) -> Result<String, ExpandError> {
+            Err(ExpandError::UndefinedArg { name: name.into() })
         }
     }
     let source = "'a' * 2";

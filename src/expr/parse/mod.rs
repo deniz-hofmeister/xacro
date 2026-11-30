@@ -39,6 +39,13 @@ pub(crate) enum Expr {
         /// The name after the dot.
         name: String,
     },
+    /// `function(args…)` with positional arguments.
+    Call {
+        /// The expression before the parentheses.
+        function: Box<Expr>,
+        /// The arguments, in order.
+        args: Vec<Expr>,
+    },
     /// Unary `-`.
     Negate(Box<Expr>),
     /// Unary `+`.
@@ -82,18 +89,20 @@ pub(crate) enum Expr {
 /// `a if c else b`; `or`; `and`; `not`; comparison chains of `< > == >= <=
 /// != in` / `not in` and `is` / `is not` (with `None` on the right); `+ -`;
 /// `* / // %`; unary `+ -`; `**` (right-associative, binding tighter than a
-/// unary operator on its left); attribute access `x.name`; and atoms: names,
-/// literals and parenthesised expressions.
+/// unary operator on its left); attribute access `x.name` and calls
+/// `f(a, b)` with positional arguments (a trailing comma allowed); and
+/// atoms: names, literals and parenthesised expressions.
 ///
 /// # Errors
 ///
 /// - [`ExprError::Syntax`] at the first token that does not fit the grammar,
 ///   including an unclosed bracket (offset `len` at the end of input);
-/// - [`ExprError::Unsupported`] for a complete call, subscript, tuple, list,
-///   dict or set display, generator, or `is` with a right operand other than
-///   `None`;
-/// - [`ExprError::TooDeep`] when parentheses, unary operators, `not`, `**`
-///   exponents and `else` branches nest deeper than [`MAX_EXPR_DEPTH`], or
+/// - [`ExprError::Unsupported`] for a complete call with a keyword, starred
+///   or generator argument, a subscript, tuple, list, dict or set display,
+///   generator, or `is` with a right operand other than `None`;
+/// - [`ExprError::TooDeep`] when parentheses, call arguments, unary
+///   operators, `not`, `**` exponents and `else` branches nest deeper than
+///   [`MAX_EXPR_DEPTH`], or
 ///   when more than [`MAX_EXPR_DEPTH`] operations lie between the result and
 ///   one of its operands, so `1+1+…+1` with more than 65 terms is too deep.
 pub(crate) fn parse(
@@ -426,8 +435,8 @@ impl<'a> Parser<'_, 'a> {
         arith(Arith::Pow, base, exponent)
     }
 
-    /// `primary := atom ('.' NAME)*`; a call or subscript trailer is
-    /// unsupported.
+    /// `primary := atom ('.' NAME | '(' [args] ')')*`; a subscript trailer
+    /// is unsupported.
     fn primary(&mut self) -> Result<Parsed, ExprError> {
         let mut value = self.atom()?;
         loop {
@@ -448,11 +457,58 @@ impl<'a> Parser<'_, 'a> {
                         operands,
                     )?;
                 }
-                Some(Token::Punct(Punct::LParen)) => return Err(self.skip_group("call")),
+                Some(Token::Punct(Punct::LParen)) => value = self.call(value)?,
                 Some(Token::Punct(Punct::LBracket)) => return Err(self.skip_group("subscript")),
                 _ => return Ok(value),
             }
         }
+    }
+
+    /// The call of `function` whose opening parenthesis is the next token:
+    /// `args := expr (',' expr)* [',']`. A keyword, starred or generator
+    /// argument is unsupported.
+    fn call(
+        &mut self,
+        function: Parsed,
+    ) -> Result<Parsed, ExprError> {
+        let open = self.pos;
+        self.pos += 1;
+        let mut operands = function.height;
+        let mut args = Vec::new();
+        while !self.eat_punct(Punct::RParen) {
+            let construct = match (self.peek(), self.tokens.get(self.pos + 1)) {
+                (Some(Token::Name(_)), Some(next)) if next.token == Token::Punct(Punct::Assign) => {
+                    Some("keyword argument")
+                }
+                (Some(Token::Punct(Punct::Star | Punct::DoubleStar)), _) => {
+                    Some("starred argument")
+                }
+                _ => None,
+            };
+            if let Some(construct) = construct {
+                self.pos = open;
+                return Err(self.skip_group(construct));
+            }
+            let arg = self.nested(Self::expr)?;
+            operands = operands.max(arg.height);
+            args.push(arg.expr);
+            match self.peek() {
+                Some(Token::Punct(Punct::Comma)) => self.pos += 1,
+                Some(Token::Punct(Punct::RParen)) => {}
+                Some(Token::Keyword(Keyword::For)) => {
+                    self.pos = open;
+                    return Err(self.skip_group("generator"));
+                }
+                _ => return Err(self.syntax()),
+            }
+        }
+        Parsed::node(
+            Expr::Call {
+                function: function.boxed(),
+                args,
+            },
+            operands,
+        )
     }
 
     /// `atom := NAME | literal | '(' expr ')'`; displays are unsupported.

@@ -1,5 +1,6 @@
 //! The single in-order pass that expands a document.
 
+mod args;
 mod blocks;
 mod comments;
 mod conditional;
@@ -10,6 +11,8 @@ mod property;
 
 pub use diagnostic::{Diagnostic, Expansion, Warning};
 pub use error::{ExpandError, Location, MacroFrame, XacroError};
+
+pub(crate) use args::read as read_arg;
 
 use crate::{
     XacroOptions,
@@ -124,12 +127,13 @@ fn fail(
     }
 }
 
-/// An argument's value and whether the document read it.
+/// An argument's value and whether the document used it.
 #[derive(Debug)]
 pub(crate) struct ArgState {
-    /// The value `$(arg)` expands to.
+    /// The value `$(arg)` and `xacro.arg` read.
     pub(crate) value: String,
-    /// Whether `$(arg)` read the value.
+    /// Whether a `xacro:arg` declared the argument, or `$(arg)` or
+    /// `xacro.arg` read it.
     pub(crate) used: bool,
 }
 
@@ -142,6 +146,8 @@ enum Child {
     Conditional(bool),
     /// `xacro:macro`.
     Macro,
+    /// `xacro:arg`.
+    Arg,
     /// `xacro:insert_block`.
     InsertBlock,
     /// `xacro:call`.
@@ -168,7 +174,8 @@ pub(crate) struct Ctx<'o> {
     pub(crate) base_dir: Option<PathBuf>,
     /// The document being expanded in place.
     doc: Document,
-    /// The arguments `$(arg)` can read, seeded from the options.
+    /// The arguments `$(arg)` and `xacro.arg` can read, seeded from the
+    /// options and added to by `xacro:arg`.
     pub(crate) args: BTreeMap<String, ArgState>,
     /// Files being expanded, outermost first.
     files: Vec<Option<PathBuf>>,
@@ -240,7 +247,8 @@ impl<'o> Ctx<'o> {
         }
     }
 
-    /// Expands the document in place, then reports unused arguments.
+    /// Expands the document in place, then reports the caller's arguments
+    /// that no `xacro:arg` declared and nothing read, in name order.
     fn expand(&mut self) -> Result<(), ExpandError> {
         let root = self.doc.root();
         if let Some(Node::Element { qname, .. }) = self.doc.node(root) {
@@ -353,7 +361,7 @@ impl<'o> Ctx<'o> {
     /// The children are taken from `id` and handed back one by one as they
     /// are handled, so each handler sees the ones before it as `id`'s
     /// children. A `xacro:property` defines a property, `xacro:macro` a
-    /// macro, and both are dropped; `xacro:if` and `xacro:unless` are
+    /// macro, `xacro:arg` an argument, and all three are dropped; `xacro:if` and `xacro:unless` are
     /// replaced by their expanded children or dropped, as their condition
     /// decides; `xacro:insert_block` is replaced by the block it names;
     /// `xacro:call` and any other element whose name has the `xacro:` prefix
@@ -434,6 +442,7 @@ impl<'o> Ctx<'o> {
                 self.conditional(parent, child, keep_if_true, has_next)
             }
             Child::Macro => self.define_macro(parent, child, has_next),
+            Child::Arg => self.declare_arg(parent, child, has_next),
             Child::InsertBlock => self.insert_block(parent, child),
             Child::DynamicCall => self.call(parent, child, has_next, true),
             Child::Call => self.call(parent, child, has_next, false),
@@ -473,6 +482,7 @@ impl<'o> Ctx<'o> {
                 Some("if") => Child::Conditional(true),
                 Some("unless") => Child::Conditional(false),
                 Some("macro") => Child::Macro,
+                Some("arg") => Child::Arg,
                 Some("insert_block") => Child::InsertBlock,
                 Some("call") => Child::DynamicCall,
                 Some(_) => Child::Call,
@@ -621,6 +631,18 @@ impl Env for Ctx<'_> {
         nesting: usize,
     ) -> Result<Option<Value>, ExpandError> {
         self.resolve_property(name, nesting)
+    }
+
+    /// The value of the argument `name`, which marks it used.
+    ///
+    /// # Errors
+    ///
+    /// [`ExpandError::UndefinedArg`] when no argument has the name.
+    fn arg(
+        &mut self,
+        name: &str,
+    ) -> Result<String, ExpandError> {
+        read_arg(&mut self.args, name)
     }
 
     /// Adds `bytes` to the text produced so far.

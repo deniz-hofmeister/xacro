@@ -103,6 +103,9 @@ pub(crate) fn boolean(value: &Value) -> Result<bool, ExprError> {
         Value::None => Err(ExprError::NotBoolean {
             value: "None".into(),
         }),
+        Value::Module(_) | Value::Builtin(_) => Err(ExprError::NotBoolean {
+            value: value.type_name().into(),
+        }),
         Value::Float(_) => Err(ExprError::NotBoolean {
             value: crate::expr::text(value)?,
         }),

@@ -52,7 +52,7 @@ fn truth_follows_python() {
         (Value::Str("".into()), false),
         (Value::Str("0".into()), true),
     ] {
-        assert_eq!(value.is_true(), truth, "{value:?}");
+        assert_eq!(value.truth(), Ok(truth), "{value:?}");
     }
 }
 

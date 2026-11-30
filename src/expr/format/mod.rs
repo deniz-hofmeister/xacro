@@ -12,10 +12,11 @@ use std::fmt::Write as _;
 /// # Errors
 ///
 /// [`ExprError::NotStringifiable`] for `None`, which has no place in a robot
-/// description.
+/// description, and for a module or a function, whose Python text is an
+/// object description.
 pub(crate) fn text(value: &Value) -> Result<String, ExprError> {
     Ok(match value {
-        Value::None => {
+        Value::None | Value::Module(_) | Value::Builtin(_) => {
             return Err(ExprError::NotStringifiable {
                 type_name: value.type_name(),
             });

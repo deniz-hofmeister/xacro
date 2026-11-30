@@ -14,15 +14,19 @@ use super::{
 /// `and` and `or` return one of their operands and evaluate the right one
 /// only when it decides the result; `not` returns a bool; a comparison chain
 /// evaluates each operand at most once and stops at the first false link;
-/// a ternary evaluates only the selected branch. The parser bounds the
-/// height of `expr`, and with it this recursion, by
+/// a ternary evaluates only the selected branch; a call evaluates the
+/// function, then its arguments from left to right, then calls it. The
+/// parser bounds the height of `expr`, and with it this recursion, by
 /// [`MAX_EXPR_DEPTH`](super::MAX_EXPR_DEPTH).
 ///
 /// # Errors
 ///
-/// The errors of the [`value`] operations and of global name lookup, and
-/// those of `env` as [`ExprError::Resolve`]. Evaluating
-/// attribute access is [`ExprError::Unsupported`].
+/// The errors of the [`value`] operations, of global name lookup, of module
+/// members and of [`builtins::call`], and those of `env` as
+/// [`ExprError::Resolve`]. Attribute access on anything but a module is
+/// [`ExprError::Unsupported`]; the operand of `not`, `and`, `or` or a
+/// ternary condition that is a module or a function is
+/// [`ExprError::TypeMismatch`].
 pub(crate) fn eval(
     expr: &Expr,
     nesting: usize,
@@ -35,6 +39,7 @@ pub(crate) fn eval(
         Expr::Literal(value) => Ok(value.clone()),
         Expr::Name(name) => name_value(name, nesting, env),
         Expr::Attribute { value, name } => attribute(value, name, inner, env),
+        Expr::Call { function, args } => call(function, args, inner, env),
         Expr::Negate(operand) => unary(value::negate, operand, inner, env),
         Expr::Plus(operand) => unary(value::plus, operand, inner, env),
         Expr::Not(operand) => not(operand, inner, env),
@@ -63,17 +68,35 @@ fn name_value(
     }
 }
 
-/// Evaluates `value`, then fails: attribute access `.name` is unsupported.
+/// `value.name`: the member `name` of a module; on any other value,
+/// attribute access is unsupported.
 fn attribute(
     value: &Expr,
     name: &str,
     nesting: usize,
     env: &mut dyn Env,
 ) -> Result<Value, ExprError> {
-    eval(value, nesting, env)?;
-    Err(ExprError::Unsupported {
-        construct: format!("attribute .{name}"),
-    })
+    match eval(value, nesting, env)? {
+        Value::Module(module) => module.member(name),
+        _ => Err(ExprError::Unsupported {
+            construct: format!("attribute .{name}"),
+        }),
+    }
+}
+
+/// `function(args…)`.
+fn call(
+    function: &Expr,
+    args: &[Expr],
+    nesting: usize,
+    env: &mut dyn Env,
+) -> Result<Value, ExprError> {
+    let callee = eval(function, nesting, env)?;
+    let mut values = Vec::with_capacity(args.len());
+    for arg in args {
+        values.push(eval(arg, nesting, env)?);
+    }
+    builtins::call(&callee, &values, env)
 }
 
 /// `op` applied to the value of `operand`.
@@ -92,7 +115,7 @@ fn not(
     nesting: usize,
     env: &mut dyn Env,
 ) -> Result<Value, ExprError> {
-    Ok(Value::Bool(!eval(operand, nesting, env)?.is_true()))
+    Ok(Value::Bool(!eval(operand, nesting, env)?.truth()?))
 }
 
 /// `left op right`, reporting a string result to [`Env::produced`].
@@ -135,7 +158,7 @@ fn and_or(
     env: &mut dyn Env,
 ) -> Result<Value, ExprError> {
     let left = eval(left, nesting, env)?;
-    if left.is_true() == is_and {
+    if left.truth()? == is_and {
         eval(right, nesting, env)
     } else {
         Ok(left)
@@ -168,7 +191,7 @@ fn ternary(
     nesting: usize,
     env: &mut dyn Env,
 ) -> Result<Value, ExprError> {
-    if eval(condition, nesting, env)?.is_true() {
+    if eval(condition, nesting, env)?.truth()? {
         eval(then, nesting, env)
     } else {
         eval(otherwise, nesting, env)

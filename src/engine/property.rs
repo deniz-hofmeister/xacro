@@ -278,7 +278,7 @@ impl Ctx<'_> {
 
     /// Whether `tag` has children other than comments and whitespace-only
     /// text.
-    fn has_content(
+    pub(super) fn has_content(
         &self,
         tag: NodeId,
     ) -> bool {

@@ -1,20 +1,20 @@
 //! Tests of global name lookup.
 
-use super::{UPSTREAM_GLOBALS, lookup};
-use crate::expr::ExprError;
+use super::{Builtin, Module, UPSTREAM_GLOBALS, lookup};
+use crate::expr::{ExprError, Value};
 
 #[test]
-fn an_upstream_global_is_unsupported() {
-    for name in [
-        "max",
-        "math",
-        "xacro",
-        "pi",
-        "sin",
-        "load_yaml",
-        "inf",
-        "ulp",
-    ] {
+fn xacro_is_the_xacro_module_with_its_arg_function() {
+    assert_eq!(lookup("xacro"), Ok(Value::Module(Module::Xacro)));
+    assert_eq!(
+        Module::Xacro.member("arg"),
+        Ok(Value::Builtin(Builtin::XacroArg))
+    );
+}
+
+#[test]
+fn another_upstream_global_is_unsupported() {
+    for name in ["max", "math", "pi", "sin", "load_yaml", "inf", "ulp"] {
         assert_eq!(
             lookup(name),
             Err(ExprError::Unsupported {

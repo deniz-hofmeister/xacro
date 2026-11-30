@@ -54,3 +54,23 @@ fn insert_package_rejects_a_non_utf8_path() {
     );
     assert_eq!(options.package("p"), None);
 }
+
+#[test]
+fn without_environment_provides_no_environment() {
+    assert_eq!(XacroOptions::without_environment().environment(), None);
+}
+
+#[test]
+fn with_environment_holds_exactly_the_given_variables() {
+    let options = XacroOptions::with_environment([("B", "2"), ("A", "1"), ("B", "3")]);
+    let expected = BTreeMap::from([("A".into(), "1".into()), ("B".into(), "3".into())]);
+    assert_eq!(options.environment(), Some(&expected));
+    assert_eq!(options.args(), &BTreeMap::new());
+    assert_eq!(options.package("A"), None);
+}
+
+#[test]
+fn with_environment_of_nothing_provides_an_empty_environment() {
+    let options = XacroOptions::with_environment(Vec::<(String, String)>::new());
+    assert_eq!(options.environment(), Some(&BTreeMap::new()));
+}
