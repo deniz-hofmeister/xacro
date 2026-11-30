@@ -1,12 +1,54 @@
-//! Ports of upstream macro tests within the minimal feature set.
-//! Not ported: `test_dynamic_macro_names`, `test_dynamic_macro_name_clash`,
-//! `test_dynamic_macro_undefined` (`xacro:call`), `test_xacro_element`, `test_xacro_attribute`,
-//! `test_evaluate_macro_params_before_body` (lists), `test_property_forwarding` (`^` params),
-//! `test_macro_name_with_colon` (warning output), `test_unicode_macro` (Python `u''` literals),
-//! `test_include_from_macro` (`$(cwd)`, `xacro.abs_filename`),
-//! `test_error_reporting`, `test_print_location` (macro call stack output).
+//! Ports of upstream macro, `xacro:call` and `insert_block` tests (`test_xacro.py`, ros/xacro
+//! da4b384).
+//!
+//! Dropped by maintainer ruling R9; a crate test of the macro processor added in milestone 07
+//! (`engine::tests::macros`) will assert each strict behaviour:
+//! - `test_consider_non_elements_block` (`test_xacro.py:849-866`) expects non-whitespace text
+//!   inside a macro call to be discarded; this crate rejects it with an error.
+//! - `test_macro_name_with_colon` (`test_xacro.py:1273-1281`) expects a macro named
+//!   `xacro:my_macro` to be defined with a warning; this crate rejects the name with an error.
+//! - `test_no_double_evaluation` (`test_xacro.py:1290-1298`) expects the default `b:=${a}` to
+//!   read the caller's `a` although `a` is a sibling parameter; this crate rejects a default
+//!   naming a sibling parameter with an error.
+//!
+//! Translated, each asserting a specific variant where upstream accepts any error:
+//! - `test_dynamic_macro_name_clash` (`test_xacro.py:448-453`) asserts the `InvalidMacroName`
+//!   variant for `call`.
+//! - `test_dynamic_macro_undefined` (`test_xacro.py:455-459`) asserts the `UndefinedMacro`
+//!   variant for `foo`.
 use crate::common::{assert_matches, xacro, xacro_err};
 use xacro::ExpandError;
+
+#[test]
+fn test_dynamic_macro_names() {
+    let src = r#"<a xmlns:xacro="http://www.ros.org/wiki/xacro">
+  <xacro:macro name="foo"><a>foo</a></xacro:macro>
+  <xacro:macro name="bar"><b>bar</b></xacro:macro>
+  <xacro:property name="var" value="{VAR}"/>
+  <xacro:call macro="${var}"/></a>"#;
+    assert_matches(&xacro(&src.replace("{VAR}", "foo")), "<a><a>foo</a></a>");
+    assert_matches(&xacro(&src.replace("{VAR}", "bar")), "<a><b>bar</b></a>");
+}
+
+#[test]
+fn test_dynamic_macro_name_clash() {
+    let err = xacro_err(
+        r#"<a xmlns:xacro="http://www.ros.org/wiki/xacro">
+  <xacro:macro name="foo"><a name="foo"/></xacro:macro>
+  <xacro:macro name="call"><a name="bar"/></xacro:macro>
+  <xacro:call macro="foo"/></a>"#,
+    );
+    assert!(matches!(err.error, ExpandError::InvalidMacroName { ref name, .. } if name == "call"));
+}
+
+#[test]
+fn test_dynamic_macro_undefined() {
+    let err = xacro_err(
+        r#"<a xmlns:xacro="http://www.ros.org/wiki/xacro">
+                          <xacro:call macro="foo"/></a>"#,
+    );
+    assert!(matches!(err.error, ExpandError::UndefinedMacro { ref name, .. } if name == "foo"));
+}
 
 #[test]
 fn test_macro_undefined() {
@@ -31,6 +73,14 @@ fn test_should_replace_before_macroexpand() {
 <xacro:outer><woot /></xacro:outer></a>"#;
     let expected = r#"<a><in_the_outer><in_the_inner><woot /></in_the_inner></in_the_outer></a>"#;
     assert_matches(&xacro(src), expected);
+}
+
+#[test]
+fn test_evaluate_macro_params_before_body() {
+    let src = r#"<a xmlns:xacro="http://www.ros.org/wiki/xacro">
+  <xacro:macro name="foo" params="lst">${lst[-1]}</xacro:macro>
+  <xacro:foo lst="${[1,2,3]}"/></a>"#;
+    assert_matches(&xacro(src), "<a>3</a>");
 }
 
 #[test]
@@ -123,29 +173,6 @@ fn test_macro_has_new_scope() {
 }
 
 #[test]
-fn test_consider_non_elements_block() {
-    let src = r#"<a xmlns:xacro="http://www.ros.org/wiki/xacro">
-<xacro:macro name="foo" params="*block">
-  <!-- comment -->
-  foo
-  <xacro:insert_block name="block" />
-</xacro:macro>
-<xacro:foo>
-  <!-- ignored comment -->
-  ignored text
-  <a_block />
-</xacro:foo>
-</a>"#;
-    let expected = r#"
-<a>
-  <!-- comment -->
-  foo
-  <a_block />
-</a>"#;
-    assert_matches(&xacro(src), expected);
-}
-
-#[test]
 fn test_default_param() {
     let src = r#"
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro">
@@ -223,15 +250,15 @@ fn test_param_missing() {
 }
 
 #[test]
-fn test_no_double_evaluation() {
-    let src = r#"
-<a xmlns:xacro="http://www.ros.org/xacro">
-  <xacro:macro name="foo" params="a b:=${a} c:=$${a}"> a=${a} b=${b} c=${c} </xacro:macro>
-  <xacro:property name="a" value="1"/>
-  <xacro:property name="d" value="$${a}"/>
-  <d d="${d}"><xacro:foo a="2"/></d>
-</a>"#;
-    assert_matches(&xacro(src), r#"<a><d d="${a}"> a=2 b=1 c=${a} </d></a>"#);
+fn test_property_forwarding() {
+    let src = r#"<a xmlns:xacro="http://www.ros.org/wiki/xacro">
+        <xacro:property name="arg" value="42"/>
+        <xacro:macro name="foo" params="arg:=^{FWD}">${arg}</xacro:macro>
+        <xacro:foo/>
+        </a>"#;
+    for forward in ["", "|", "|6"] {
+        assert_matches(&xacro(&src.replace("{FWD}", forward)), "<a>42</a>");
+    }
 }
 
 #[test]
@@ -249,4 +276,15 @@ fn test_macro_default_param_evaluation_order() {
     let expected = r#"<a>
 <f val="42"/><f val="**"/></a>"#;
     assert_matches(&xacro(src), expected);
+}
+
+#[test]
+fn test_unicode_macro() {
+    let src = r#"<a xmlns:xacro="http://www.ros.org/wiki/xacro">
+<xacro:macro name="burger" params="how_many">
+${u'🍔' * how_many}
+</xacro:macro>
+<xacro:burger how_many="4"/>
+</a>"#;
+    assert_matches(&xacro(src), "<a>🍔🍔🍔🍔</a>");
 }

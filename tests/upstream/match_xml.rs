@@ -1,5 +1,5 @@
-//! Port of upstream `TestMatchXML`, which checks the comparison helper itself.
-//! Not ported: `test_match_unordered_dicts`, `test_mismatch_different_dicts` (dicts are out of scope).
+//! Port of upstream `TestMatchXML` (`test_xacro.py:275-306`, ros/xacro da4b384), which checks
+//! the comparison helper itself.
 use crate::common::{text_matches, xml_matches};
 
 #[test]
@@ -20,6 +20,22 @@ fn test_match_similar_numbers() {
 #[test]
 fn test_mismatch_different_numbers() {
     assert!(!text_matches("0.123456789", "0.1234567879"));
+}
+
+#[test]
+fn test_match_unordered_dicts() {
+    assert!(text_matches(
+        "{'a': 1, 'b': 2, 'c': 3}",
+        "{'c': 3, 'b': 2, 'a': 1}"
+    ));
+}
+
+#[test]
+fn test_mismatch_different_dicts() {
+    assert!(!text_matches(
+        "{'a': 1, 'b': 2, 'c': 3}",
+        "{'c': 3, 'b': 2, 'a': 0}"
+    ));
 }
 
 #[test]

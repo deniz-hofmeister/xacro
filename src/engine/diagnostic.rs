@@ -62,6 +62,34 @@ pub enum Warning {
         /// The argument name.
         name: String,
     },
+    /// A property or macro parameter takes the name of a built-in global,
+    /// which it hides from then on.
+    #[non_exhaustive]
+    RedefinedGlobal {
+        /// The name.
+        name: String,
+    },
+    /// The document called `xacro.message`.
+    #[non_exhaustive]
+    Message {
+        /// The arguments' text, joined by single spaces.
+        text: String,
+    },
+    /// The document called `xacro.warning`.
+    #[non_exhaustive]
+    UserWarning {
+        /// The arguments' text, joined by single spaces.
+        text: String,
+    },
+    /// The document asked for the location of expansion, which the
+    /// diagnostic's [`location`](Diagnostic::location) holds.
+    PrintLocation,
+    /// The document called a deprecated function.
+    #[non_exhaustive]
+    DeprecatedCall {
+        /// The function's name as called.
+        name: String,
+    },
 }
 
 impl fmt::Display for Warning {
@@ -71,6 +99,11 @@ impl fmt::Display for Warning {
     ) -> fmt::Result {
         match self {
             Self::UnusedArgument { name } => write!(f, "argument {name} is never used"),
+            Self::RedefinedGlobal { name } => write!(f, "redefining global symbol {name}"),
+            Self::Message { text } => write!(f, "xacro.message: {text}"),
+            Self::UserWarning { text } => write!(f, "xacro.warning: {text}"),
+            Self::PrintLocation => f.write_str("location requested by xacro.print_location"),
+            Self::DeprecatedCall { name } => write!(f, "{name} is deprecated"),
         }
     }
 }

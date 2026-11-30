@@ -1,7 +1,5 @@
-//! Ports of upstream `xacro:arg` / `$(arg)` tests within the minimal feature set.
-//! Not ported: `test_arg_function` (`xacro.arg()`), `test_dynamic_arg_default`,
-//! `test_dynamic_arg_specified`, `test_expression_in_extension` (`${}` inside `$()`),
-//! `test_extension_in_expression` (string repetition).
+//! Ports of upstream `xacro:arg`, `$(arg)` and `xacro.arg` tests (`test_xacro.py`,
+//! ros/xacro da4b384).
 use crate::common::{assert_matches, cli, xacro, xacro_err, xacro_with};
 use xacro::ExpandError;
 
@@ -70,6 +68,34 @@ fn test_default_arg_empty() {
 <a xmlns:xacro="http://www.ros.org/wiki/xacro">
 <xacro:arg name="foo" default=""/>$(arg foo)</a>"#;
     assert_matches(&xacro(src), "<a/>");
+}
+
+#[test]
+fn test_arg_function() {
+    let src = r#"
+<a xmlns:xacro="http://www.ros.org/wiki/xacro">
+<xacro:arg name="foo" default="bar"/>${xacro.arg('foo')}</a>"#;
+    assert_matches(&xacro(src), "<a>bar</a>");
+}
+
+#[test]
+fn test_dynamic_arg_default() {
+    let src = r#"
+<a xmlns:xacro="http://www.ros.org/wiki/xacro">
+<xacro:property name="name" value="foo"/>
+<xacro:arg name="${name}_arg" default="none"/>
+$(arg ${name}_arg)</a>"#;
+    assert_matches(&xacro(src), "<a>none</a>");
+}
+
+#[test]
+fn test_dynamic_arg_specified() {
+    let src = r#"
+<a xmlns:xacro="http://www.ros.org/wiki/xacro">
+<xacro:property name="name" value="foo"/>
+<xacro:arg name="${name}_arg" default="none"/>
+$(arg ${name}_arg)</a>"#;
+    assert_matches(&xacro_with(src, &cli(&["foo_arg:=test"])), "<a>test</a>");
 }
 
 #[test]

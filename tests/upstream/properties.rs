@@ -1,13 +1,32 @@
-//! Ports of upstream property tests within the minimal feature set.
-//! Not ported: `test_double_underscore_property_name_raises` (guards Python dunder access),
-//! `test_property_scope_parent`, `test_property_scope_global`, `test_property_scope_parent_namespaced`
-//! (`scope` attribute), `test_property_in_comprehension`, `test_iterable_literals_eval`,
-//! `test_greedy_property_evaluation` (`lazy_eval`, string methods), `test_default_property`,
-//! `test_invalid_property_definitions`, `test_remove_property` (`default`/`remove` attributes),
-//! `test_overwrite_globals`, `test_redefine_global_symbol` (warning output),
-//! `test_unicode_conditional` (Python `u''` literals).
-use crate::common::{assert_matches, xacro, xacro_err};
-use xacro::ExpandError;
+//! Ports of upstream `xacro:property` tests (`test_xacro.py`, ros/xacro da4b384).
+//!
+//! Translated: where upstream checks that a warning is printed (`test_overwrite_globals`,
+//! `test_redefine_global_symbol`), the port asserts the `RedefinedGlobal` diagnostic, since
+//! this crate returns warnings instead of printing them. Where upstream compares the error
+//! message (`test_double_underscore_property_name_raises`,
+//! `test_invalid_property_definitions`), the port asserts the variant and the property name
+//! the message carries.
+use crate::common::{assert_matches, expand, xacro, xacro_err};
+use xacro::{ExpandError, Warning};
+
+/// Asserts that `src` expands to `expected` with a `RedefinedGlobal` diagnostic for `name`.
+#[track_caller]
+fn assert_redefines_global(
+    src: &str,
+    expected: &str,
+    name: &str,
+) {
+    let expansion = expand(src);
+    assert_matches(expansion.xml(), expected);
+    assert!(
+        expansion.diagnostics().iter().any(|diagnostic| matches!(
+            diagnostic.warning,
+            Warning::RedefinedGlobal { name: ref redefined, .. } if redefined == name
+        )),
+        "{:?}",
+        expansion.diagnostics()
+    );
+}
 
 #[test]
 fn test_invalid_property_name() {
@@ -19,12 +38,57 @@ fn test_invalid_property_name() {
 }
 
 #[test]
+fn test_double_underscore_property_name_raises() {
+    let err = xacro_err(
+        r#"<a xmlns:xacro="http://www.ros.org/wiki/xacro">
+        <xacro:property name="__hidden"/></a>"#,
+    );
+    assert!(matches!(
+        err.error,
+        ExpandError::InvalidPropertyName { ref name, .. } if name == "__hidden"
+    ));
+}
+
+#[test]
 fn test_property_replacement() {
     let src = r#"<a xmlns:xacro="http://www.ros.org/wiki/xacro">
   <xacro:property name="foo" value="42" />
   <the_foo result="${foo}" />
 </a>"#;
     assert_matches(&xacro(src), r#"<a><the_foo result="42"/></a>"#);
+}
+
+#[test]
+fn test_property_scope_parent() {
+    let src = r#"<a xmlns:xacro="http://www.ros.org/wiki/xacro">
+  <xacro:macro name="foo" params="factor">
+  <xacro:property name="foo" value="${21*factor}" scope="parent"/>
+  </xacro:macro>
+  <xacro:foo factor="2"/><a foo="${foo}"/></a>"#;
+    assert_matches(&xacro(src), r#"<a><a foo="42"/></a>"#);
+}
+
+#[test]
+fn test_property_scope_global() {
+    let src = r#"<a xmlns:xacro="http://www.ros.org/wiki/xacro">
+  <xacro:macro name="foo" params="factor">
+    <xacro:macro name="bar">
+      <xacro:property name="foo" value="${21*factor}" scope="global"/>
+    </xacro:macro>
+    <xacro:bar/>
+  </xacro:macro>
+  <xacro:foo factor="2"/><a foo="${foo}"/></a>"#;
+    assert_matches(&xacro(src), r#"<a><a foo="42"/></a>"#);
+}
+
+#[test]
+fn test_property_in_comprehension() {
+    let src = r#"<a xmlns:xacro="http://www.ros.org/wiki/xacro">
+          <xacro:property name="abc" value="${[1,2,3]}"/>
+          <xacro:property name="xyz" value="${[abc[i]*abc[i] for i in [0,1,2]]}"/>
+          ${xyz}
+        </a>"#;
+    assert_matches(&xacro(src), "<a>[1, 4, 9]</a>");
 }
 
 #[test]
@@ -125,6 +189,15 @@ fn test_recursive_definition() {
         err.error,
         ExpandError::CircularProperty { ref chain, .. } if chain == &["a2", "a", "a2"]
     ));
+}
+
+#[test]
+fn test_greedy_property_evaluation() {
+    let src = r#"<a xmlns:xacro="http://www.ros.org/wiki/xacro">
+        <xacro:property name="s" value="AbCd"/>
+        <xacro:property name="s" value="${s.lower()}" lazy_eval="false"/>
+        ${s}</a>"#;
+    assert_matches(&xacro(src), "<a>abcd</a>");
 }
 
 #[test]
@@ -244,6 +317,22 @@ fn test_iterable_literals_plain() {
 }
 
 #[test]
+fn test_iterable_literals_eval() {
+    let src = r#"
+<a xmlns:xacro="http://www.ros.org/wiki/xacro">
+  <xacro:property name="l" value="${[0, 1+1, 2]}"/>
+  <xacro:property name="t" value="${(0,1+1,2)}"/>
+  <xacro:property name="d" value="${dict(a=0, b=1+1, c=2)}"/>
+  <a list="${l}" tuple="${t}" dict="${d}"/>
+</a>"#;
+    let expected = r#"
+<a>
+  <a list="[0, 2, 2]" tuple="(0, 2, 2)" dict="{'a': 0, 'c': 2, 'b': 2}"/>
+</a>"#;
+    assert_matches(&xacro(src), expected);
+}
+
+#[test]
 fn test_literals_eval() {
     let src = r#"
 <a xmlns:xacro="http://www.ros.org/wiki/xacro">
@@ -283,4 +372,57 @@ fn test_unicode_property_block() {
 </xacro:property>
 <xacro:insert_block name="burger"/></a>"#;
     assert_matches(&xacro(src), "<a>🍔</a>");
+}
+
+#[test]
+fn test_overwrite_globals() {
+    let src = r#"<a xmlns:xacro="http://www.ros.org/wiki/xacro">
+        <xacro:property name="pi"  value="3.14"/></a>"#;
+    assert_redefines_global(src, "<a/>", "pi");
+}
+
+#[test]
+fn test_redefine_global_symbol() {
+    let src = r#"<a xmlns:xacro="http://www.ros.org/wiki/xacro">
+        <xacro:property name="str" value="sin"/>
+        ${str}</a>"#;
+    assert_redefines_global(src, "<a>sin</a>", "str");
+}
+
+#[test]
+fn test_invalid_property_definitions() {
+    let template = |attributes: &str| {
+        format!(
+            r#"<a xmlns:xacro="http://www.ros.org/wiki/xacro"><xacro:property name="p" {attributes} /> ${{p}} </a>"#
+        )
+    };
+    for attributes in [
+        r#"value="" default="""#,
+        r#"value="" remove="true""#,
+        r#"default="" remove="true""#,
+    ] {
+        let err = xacro_err(&template(attributes));
+        assert!(
+            matches!(
+                err.error,
+                ExpandError::ConflictingPropertyAttributes { ref name, .. } if name == "p"
+            ),
+            "{attributes}: {:?}",
+            err.error
+        );
+    }
+    assert_matches(
+        &xacro(&template(r#"default="42" remove="false""#)),
+        "<a>42</a>",
+    );
+}
+
+#[test]
+fn test_remove_property() {
+    let src = r#"<a xmlns:xacro="http://www.ros.org/wiki/xacro">
+  <xacro:property name="p" default="1st" />
+  <xacro:property name="p" remove="true" />
+  <xacro:property name="p" default="2nd" />
+  ${p}</a>"#;
+    assert_matches(&xacro(src), "<a>2nd</a>");
 }

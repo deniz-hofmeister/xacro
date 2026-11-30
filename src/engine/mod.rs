@@ -64,10 +64,10 @@ fn fail(
     error: ExpandError,
 ) -> XacroError {
     XacroError {
-        location: Location {
+        location: Box::new(Location {
             files: files.to_vec(),
             macros: Vec::new(),
-        },
+        }),
         error,
     }
 }

@@ -19,10 +19,11 @@ until its feature lands.
   `process_str(source, base_dir, &options)` return an `Expansion` (the XML
   text plus `diagnostics()`) instead of a `String` or writing a file.
   `process_str` requires an absolute `base_dir`.
-- `XacroError` is a struct `{ location, error }`: `location` lists the files
-  (and later macro calls) being expanded, and `error` is the flat,
+- `XacroError` is a struct `{ location, error }`: `location` (boxed) lists
+  the files (and later macro calls) being expanded, and `error` is the flat,
   `#[non_exhaustive]` `ExpandError`, whose variants carry no types of other
-  crates.
+  crates. `ExpandError` and `Warning` already list every error and warning
+  the rewrite reports; most are not produced yet.
 - `XacroOptions` has private fields and is built with
   `XacroOptions::without_environment()`, `insert_arg` and the fallible
   `insert_package` (absolute, UTF-8 paths only; `OptionsError`).
@@ -41,10 +42,11 @@ until its feature lands.
   in `process_str` input, `xacro:` attributes on ordinary elements and a
   `xacro:` root element are errors. XML nesting and in-scope namespace
   bindings are limited to 256 each.
-- The in-scope tests of the upstream ROS 2 xacro suite, ported with their
-  fixtures (BSD-3-Clause) into one test crate that re-parses output with an
-  independent parser and asserts error variants. They specify the target
-  feature set; most fail until their features land.
+- The in-scope tests of the upstream ROS 2 xacro suite and its bazel
+  integration tests, ported with their fixtures (BSD-3-Clause) into one test
+  crate that re-parses output with an independent parser and asserts error
+  variants. They specify the target feature set; most fail until their
+  features land.
 
 ### Removed
 

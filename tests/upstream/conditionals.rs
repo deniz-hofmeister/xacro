@@ -1,6 +1,9 @@
-//! Ports of upstream `xacro:if` / `xacro:unless` tests within the minimal feature set.
-//! Not ported: `test_default_property` (the only `unless` test, needs property `default`),
-//! `test_unicode_conditional` (Python `u''` literals).
+//! Ports of upstream `xacro:if` / `xacro:unless` tests (`test_xacro.py`, ros/xacro da4b384).
+//!
+//! Dropped by maintainer ruling R9: `test_float_if_statement` (`test_xacro.py:759-771`)
+//! expects a float condition to select by truthiness; this crate rejects a float condition
+//! with an error instead, which a crate test of the conditional processor added in milestone
+//! 06 (`engine::tests::conditional`) will assert.
 use crate::common::{assert_matches, xacro, xacro_err};
 use xacro::ExpandError;
 
@@ -56,24 +59,6 @@ fn test_integer_if_statement() {
 }
 
 #[test]
-fn test_float_if_statement() {
-    let src = r#"
-<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
-  <xacro:if value="${3*0.0}">
-    <a />
-  </xacro:if>
-  <xacro:if value="${3*0.1}">
-    <b />
-  </xacro:if>
-</robot>"#;
-    let expected = r#"
-<robot>
-    <b />
-</robot>"#;
-    assert_matches(&xacro(src), expected);
-}
-
-#[test]
 fn test_property_if_statement() {
     let src = r#"
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro">
@@ -122,4 +107,34 @@ fn test_consider_non_elements_if() {
   <xacro:if value="1"><!-- comment --> text <b>bar</b></xacro:if>
 </a>"#;
     assert_matches(&xacro(src), "<a><!-- comment --> text <b>bar</b></a>");
+}
+
+#[test]
+fn test_default_property() {
+    let src = r#"
+        <a xmlns:xacro="http://www.ros.org/xacro">
+            <xacro:property name="prop" default="false"/>
+            <xacro:unless value="${prop}">
+                <foo/>
+                <xacro:property name="prop" value="true"/>
+            </xacro:unless>
+
+            <!-- second foo should be ignored -->
+            <xacro:unless value="${prop}">
+                <foo/>
+                <xacro:property name="prop" value="true"/>
+            </xacro:unless>
+        </a>"#;
+    assert_matches(&xacro(src), "<a><foo/></a>");
+}
+
+#[test]
+fn test_unicode_conditional() {
+    let src = r#"<a xmlns:xacro="http://www.ros.org/wiki/xacro">
+<xacro:property name="burger" value="🍔"/>
+<xacro:if value="${burger == u'🍔'}">
+🍟
+</xacro:if>
+</a>"#;
+    assert_matches(&xacro(src), "<a>🍟</a>");
 }

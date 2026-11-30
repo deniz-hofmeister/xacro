@@ -20,6 +20,10 @@ Where a landed milestone deviates from the text below, the code and this list wi
 - **01** §2.5 rule 6: an empty processing instruction is written `<?target ?>`, as upstream does (R5).
 - **01** Processing-instruction data is stored without its leading whitespace.
 - **01** The namespace limit is tested with declarations on one element; nested ones would hit `XmlTooDeep` first.
+- **03** `XacroError.location` is `Box<Location>`: with an unboxed location the error is 128 bytes and trips `clippy::result_large_err`. `err.location.files` still reads through auto-deref. Flagged for the maintainer at merge (it refines the approved R8 shape).
+- **03** The harness keeps one function, `text_matches`, with upstream's `text_values_match` behaviour.
+- **03** `test_macro_has_new_scope`: upstream never runs the document, so it asserts nothing; the port keeps asserting upstream's unused `res`.
+- **03** The crate tests that replace dropped upstream assertions (R4, R9) land with the milestone implementing each behaviour; port headers say so in the future tense.
 
 ## Citation keys
 

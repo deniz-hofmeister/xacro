@@ -175,10 +175,10 @@ fn errors_are_located_in_the_string_input() {
     assert_eq!(
         err,
         XacroError {
-            location: Location {
+            location: Box::new(Location {
                 files: vec![None],
                 macros: vec![],
-            },
+            }),
             error: ExpandError::UndefinedArg {
                 name: "nope".into()
             },

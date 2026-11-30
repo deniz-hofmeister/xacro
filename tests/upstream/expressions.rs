@@ -1,13 +1,13 @@
-//! Ports of upstream `${...}` expression and escaping tests within the minimal feature set.
-//! Not ported: `test_message_functions`, `test_dotify` (`xacro.*` functions),
-//! `test_comments` (`xacro:eval-comments`).
+//! Ports of upstream `${...}` expression and escaping tests (`test_xacro.py`, ros/xacro
+//! da4b384).
+//!
 //! Translated: `test_restricted_builtins_nested` (`test_xacro.py:828-836`, ros/xacro da4b384)
 //! asserts `MissingParameters` for `arg`: upstream's generic `assertRaises` is satisfied by
 //! that error before the `__import__` in the body is reached. `test_invalid_syntax`
 //! (`test_xacro.py:1690-1695`, ros/xacro da4b384) asserts the four `InvalidExpression` inputs
 //! in a loop and `${{}}`, which lexes as an expression and fails to parse
 //! (`ExpressionSyntax`), after them; upstream checks the five inputs in a different order.
-use crate::common::{assert_matches, xacro, xacro_err};
+use crate::common::{assert_matches, cli, xacro, xacro_err, xacro_with};
 use xacro::ExpandError;
 
 #[test]
@@ -74,6 +74,18 @@ fn test_escaping_dollar_braces() {
 fn test_just_a_dollar_sign() {
     let src = r#"<a b="$" c="text $" d="text $ text"/>"#;
     assert_matches(&xacro(src), src);
+}
+
+#[test]
+fn test_extension_in_expression() {
+    let src = r#"<a xmlns:xacro="http://www.ros.org/wiki/xacro">${2*'$(arg var)'}</a>"#;
+    assert_matches(&xacro_with(src, &cli(&["var:=xacro"])), "<a>xacroxacro</a>");
+}
+
+#[test]
+fn test_expression_in_extension() {
+    let src = r#"<a xmlns:xacro="http://www.ros.org/wiki/xacro">$(arg ${'v'+'ar'})</a>"#;
+    assert_matches(&xacro_with(src, &cli(&["var:=xacro"])), "<a>xacro</a>");
 }
 
 #[test]
