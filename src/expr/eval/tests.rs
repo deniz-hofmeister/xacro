@@ -679,15 +679,12 @@ fn a_message_argument_without_text_is_an_error() {
 
 #[test]
 fn every_other_member_of_xacro_is_unsupported() {
-    for member in ["dotify", "nonexistent"] {
-        assert_eq!(
-            value(&format!("xacro.{member}('x')")),
-            Err(ExprError::Unsupported {
-                construct: format!("name xacro.{member}")
-            }),
-            "{member}"
-        );
-    }
+    assert_eq!(
+        value("xacro.nonexistent('x')"),
+        Err(ExprError::Unsupported {
+            construct: "name xacro.nonexistent".into()
+        })
+    );
 }
 
 #[test]
@@ -1339,9 +1336,9 @@ fn sequences_beyond_the_length_limit_are_an_error() {
 
 /// A list nesting `depth` lists, the innermost empty.
 fn nested_lists(depth: usize) -> Value {
-    let mut value = Value::List(Rc::new(Seq::new(vec![]).unwrap()));
+    let mut value = Value::List(Rc::new(Seq::new(vec![]).unwrap()), false);
     for _ in 1..depth {
-        value = Value::List(Rc::new(Seq::new(vec![value]).unwrap()));
+        value = Value::List(Rc::new(Seq::new(vec![value]).unwrap()), false);
     }
     value
 }
@@ -1459,4 +1456,102 @@ fn numeric_keys_are_found_by_value_as_python_compares_them() {
         ("{(1, 2): 'a', (1.0, 3): 'b'}[(1, 3)]", "b"),
         ("1.0 in {1: 0} and 2 not in {1: 0}", "true"),
     ]);
+}
+
+#[test]
+fn a_dotted_dict_reads_its_string_keys_as_attributes() {
+    assert_shows(&[
+        ("xacro.dotify(dict(a=1, b=2)).b", "2"),
+        ("xacro.dotify({'a': {'b': 1}}).a.b", "1"),
+        ("xacro.dotify({'a': {'b': 1}})['a'].b", "1"),
+        ("xacro.dotify(xacro.dotify(dict(a=1))).a", "1"),
+    ]);
+    assert_fails(
+        &["xacro.dotify(dict(a=1)).c", "xacro.dotify({1: 2}).c"],
+        &ExprError::MissingKey { key: "'c'".into() },
+    );
+}
+
+#[test]
+fn a_dotted_key_named_like_a_dict_attribute_is_shadowed() {
+    assert_fails(
+        &[
+            "xacro.dotify(dict(items=1)).items",
+            "xacro.dotify({'a': {'items': 1}}).a.items",
+        ],
+        &ExprError::ShadowedAttribute {
+            name: "items".into(),
+        },
+    );
+    // Without the key the attribute is the dict's own; a subscript reads it.
+    assert_shows(&[
+        ("xacro.dotify(dict(a=1)).get('a')", "1"),
+        ("xacro.dotify(dict(items=1))['items']", "1"),
+    ]);
+    assert_fails(
+        &["xacro.dotify(dict(a=1)).keys"],
+        &ExprError::Unsupported {
+            construct: "attribute .keys of dict".into(),
+        },
+    );
+}
+
+#[test]
+fn values_reached_through_a_dotted_container_are_dotted() {
+    assert_shows(&[
+        ("xacro.dotify({'l': [{'a': 1}, [{'b': 2}]]}).l[0].a", "1"),
+        ("xacro.dotify({'l': [{'a': 1}, [{'b': 2}]]}).l[1][0].b", "2"),
+        ("xacro.dotify({'l': [{'a': 1}, {'a': 2}]}).l[-1:][0].a", "2"),
+        (
+            "[d.a for d in xacro.dotify({'l': [{'a': 1}, {'a': 2}]}).l]",
+            "[1, 2]",
+        ),
+        (
+            "[p.a for p, q in xacro.dotify({'l': [[{'a': 1}, 0]]}).l]",
+            "[1]",
+        ),
+        ("[xacro.dotify(dict(a=dict(b=3)))][0].a.b", "3"),
+    ]);
+}
+
+#[test]
+fn the_dotted_mark_changes_nothing_but_attribute_access() {
+    assert_shows(&[
+        ("xacro.dotify({'a': [1]})", "{'a': [1]}"),
+        ("xacro.dotify(dict(a=1)) == dict(a=1)", "true"),
+        ("len(xacro.dotify(dict(a=1, b=2)))", "2"),
+        ("'a' in xacro.dotify(dict(a=1))", "true"),
+        ("[k for k in xacro.dotify(dict(a=1, b=2))]", "['a', 'b']"),
+    ]);
+    // `get` returns the value unmarked, and a new container is plain.
+    assert_fails(
+        &[
+            "xacro.dotify({'a': {'b': 1}}).get('a').b",
+            "(xacro.dotify({'l': [{'b': 1}]}).l + [])[0].b",
+            "dict(b=1).b",
+        ],
+        &ExprError::Unsupported {
+            construct: "attribute .b of dict".into(),
+        },
+    );
+}
+
+#[test]
+fn dotify_takes_one_dict() {
+    for source in [
+        "xacro.dotify([1])",
+        "xacro.dotify('a')",
+        "xacro.dotify(None)",
+        "xacro.dotify()",
+        "xacro.dotify(dict(), dict())",
+        "xacro.dotify(a=1)",
+    ] {
+        assert!(mismatch(source), "{source}");
+    }
+    assert_fails(
+        &["dotify(dict(a=1))"],
+        &ExprError::Unsupported {
+            construct: "name dotify".into(),
+        },
+    );
 }

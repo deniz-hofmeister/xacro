@@ -13,9 +13,9 @@ over the crate's own XML document model. Every name in a `${…}`
 expression that no property defines, other than `len`, `dict`, `str`,
 `int`, `float`, `round`, the `math` module and its members (also as bare
 names), `python.str`, `python.int`, `python.ord`, and the `xacro` module
-and its functions `arg`, `abs_filename`, `load_yaml`, `message`,
-`warning`, `error`, `fatal`, `print_location` and `tokenize` (and the
-deprecated bare `load_yaml`), is reported as undefined or
+and its functions `arg`, `abs_filename`, `load_yaml`, `dotify`,
+`message`, `warning`, `error`, `fatal`, `print_location` and `tokenize`
+(and the deprecated bare `load_yaml`), is reported as undefined or
 unsupported, until its feature lands.
 
 ### Breaking
@@ -206,6 +206,17 @@ unsupported, until its feature lands.
   upstream does. YAML nests at most 64 levels and holds at most 100,000
   nodes once aliases are expanded; errors carry the line and column. Dict
   keys of every kind but tuples are found in logarithmic time.
+
+- Dotted access: the dict or list `xacro.load_yaml` returns, and the dict
+  `xacro.dotify(d)` returns, read their string keys as attributes
+  (`settings.arms.left.port` is `settings['arms']['left']['port']`), as do
+  the dicts and lists reached through them by subscript, slice, attribute or
+  iteration. A missing key is `MissingKey`. A key named like a dict
+  attribute (`items`, `keys`, `get`, …) is `ShadowedAttribute`, where
+  upstream silently returns the dict's method. `d.get(key)` returns the
+  stored value without marking it, so what `xacro.load_yaml` nests has no
+  dotted access; comparison, `in`, `len` and the written
+  text are those of the plain container.
 
 - `str(x)`, `int(x)`, `float(x)` and `round(x[, n])`, also as
   `python.str` and `python.int`, and `python.ord(c)`, with Python's

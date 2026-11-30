@@ -15,8 +15,8 @@ use std::rc::Rc;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Module {
     /// `xacro`, whose members this crate implements are `arg`,
-    /// `abs_filename`, `load_yaml`, `message`, `warning`, `error`, `fatal`,
-    /// `print_location` and `tokenize`.
+    /// `abs_filename`, `load_yaml`, `dotify`, `message`, `warning`, `error`,
+    /// `fatal`, `print_location` and `tokenize`.
     Xacro,
     /// `python`, whose members this crate implements are `str`, `int` and
     /// `ord`.
@@ -40,6 +40,7 @@ impl Module {
             (Self::Xacro, "arg") => Builtin::Arg,
             (Self::Xacro, "abs_filename") => Builtin::AbsFilename,
             (Self::Xacro, "load_yaml") => Builtin::LoadYaml,
+            (Self::Xacro, "dotify") => Builtin::Dotify,
             (Self::Xacro, "message") => Builtin::Message,
             (Self::Xacro, "warning") => Builtin::Warning,
             (Self::Xacro, "error") => Builtin::Error,
@@ -101,6 +102,8 @@ pub(crate) enum Builtin {
     /// `load_yaml(spec)`, deprecated: [`Builtin::LoadYaml`] after a
     /// [`Warning::DeprecatedCall`].
     DeprecatedLoadYaml,
+    /// `xacro.dotify(d)`: the dict `d`, dotted.
+    Dotify,
     /// `xacro.message(text, …)`: a [`Warning::Message`].
     Message,
     /// `xacro.warning(text, …)`: a [`Warning::UserWarning`], then a
@@ -135,6 +138,7 @@ impl Builtin {
             Self::AbsFilename => "xacro.abs_filename",
             Self::LoadYaml => "xacro.load_yaml",
             Self::DeprecatedLoadYaml => "load_yaml",
+            Self::Dotify => "xacro.dotify",
             Self::Message => "xacro.message",
             Self::Warning => "xacro.warning",
             Self::Error => "xacro.error",
@@ -190,7 +194,7 @@ pub(crate) fn method(
         (Value::Str(text), "split") => Method::Split(Rc::clone(text)),
         (Value::Str(text), "startswith") => Method::StartsWith(Rc::clone(text)),
         (Value::Str(text), "rstrip") => Method::RStrip(Rc::clone(text)),
-        (Value::Dict(dict), "get") => Method::Get(Rc::clone(dict)),
+        (Value::Dict(dict, _), "get") => Method::Get(Rc::clone(dict)),
         _ => {
             return Err(ExprError::Unsupported {
                 construct: format!("attribute .{name} of {}", value.type_name()),
@@ -234,7 +238,8 @@ pub(crate) fn is_space(c: char) -> bool {
 /// the path text [`Env::abs_filename`] resolves; `xacro.load_yaml(spec)`
 /// is the value [`Env::load_yaml`] loads, and the deprecated bare
 /// `load_yaml(spec)` first reports [`Warning::DeprecatedCall`] through
-/// [`Env::report`]. `xacro.message`,
+/// [`Env::report`]. `xacro.dotify(d)` is the dict `d`, dotted (see
+/// [`Value::dotted`]). `xacro.message`,
 /// `xacro.warning`, `xacro.error` and `xacro.fatal` take the text of each
 /// argument, as output writes it, joined by single spaces: `message`
 /// reports it as [`Warning::Message`] and `warning` as
@@ -270,9 +275,9 @@ pub(crate) fn is_space(c: char) -> bool {
 ///   method, for a wrong number of arguments, a keyword argument the
 ///   function does not take, an argument given both by position and by
 ///   keyword, an argument of a type the function does not take (`len` of
-///   an int, a non-string `xacro.arg`, an int `sep`, a bool `maxsplit`, a
-///   float `ndigits`, …), a string that `int` or `float` does not read,
-///   and an unhashable key of `dict.get`;
+///   an int, a non-string `xacro.arg`, a non-dict `xacro.dotify`, an int
+///   `sep`, a bool `maxsplit`, a float `ndigits`, …), a string that `int`
+///   or `float` does not read, and an unhashable key of `dict.get`;
 /// - [`ExprError::Unsupported`] for a positional argument of `dict`, the
 ///   base argument of `int`, a negative `ndigits` of `round`, a `sep` of
 ///   `xacro.tokenize` that is empty or holds one of `\ ] [ ^ -` (which
@@ -334,7 +339,7 @@ fn call_builtin(
                 .map(|(key, value)| (Value::Str((*key).into()), value.clone()))
                 .collect();
             let dict = Dict::new(entries, &mut || step(env))?;
-            account(env, Value::Dict(Rc::new(dict)))
+            account(env, Value::Dict(Rc::new(dict), false))
         }
         Builtin::Str => {
             no_keywords(name, keywords)?;
@@ -355,6 +360,14 @@ fn call_builtin(
             path_or_arg(builtin, args, env)
         }
         Builtin::LoadYaml | Builtin::DeprecatedLoadYaml => load_yaml(builtin, args, keywords, env),
+        Builtin::Dotify => {
+            no_keywords(name, keywords)?;
+            match args {
+                [dict @ Value::Dict(..)] => Ok(dict.clone().dotted()),
+                [other] => Err(argument_type(name, other)),
+                _ => Err(arity(name, args, "1")),
+            }
+        }
         Builtin::Message | Builtin::Warning => {
             let location = print_location(builtin, keywords)?;
             let text = joined(name, args, env)?;
@@ -601,7 +614,7 @@ fn tokenize(
     if let Err(error) = env.produced(text.len()) {
         return Err(ExprError::Resolve(Box::new(error)));
     }
-    account(env, Value::List(Rc::new(Seq::new(items)?)))
+    account(env, Value::List(Rc::new(Seq::new(items)?), false))
 }
 
 /// The argument `param` of the function `name`, given by position as
@@ -628,8 +641,8 @@ fn once<'v>(
 fn len(value: &Value) -> Result<Value, ExprError> {
     let len = match value {
         Value::Str(text) => text.chars().count(),
-        Value::List(seq) | Value::Tuple(seq) => seq.items().len(),
-        Value::Dict(dict) => dict.entries().len(),
+        Value::List(seq, _) | Value::Tuple(seq) => seq.items().len(),
+        Value::Dict(dict, _) => dict.entries().len(),
         _ => {
             return Err(ExprError::TypeMismatch {
                 detail: format!("len on {}", value.type_name()),
@@ -797,7 +810,7 @@ fn split(
         .into_iter()
         .map(|piece| Value::Str(piece.into()))
         .collect();
-    Ok(Value::List(Rc::new(Seq::new(items)?)))
+    Ok(Value::List(Rc::new(Seq::new(items)?), false))
 }
 
 /// The pieces of `text` between runs of whitespace, none at either end,

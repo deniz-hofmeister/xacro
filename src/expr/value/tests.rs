@@ -52,13 +52,16 @@ fn truth_follows_python() {
         (float(1e-300), true),
         (Value::Str("".into()), false),
         (Value::Str("0".into()), true),
-        (Value::List(Rc::new(Seq::new(vec![]).unwrap())), false),
+        (
+            Value::List(Rc::new(Seq::new(vec![]).unwrap()), false),
+            false,
+        ),
         (
             Value::Tuple(Rc::new(Seq::new(vec![Value::None]).unwrap())),
             true,
         ),
         (
-            Value::Dict(Rc::new(Dict::new(vec![], &mut || Ok(())).unwrap())),
+            Value::Dict(Rc::new(Dict::new(vec![], &mut || Ok(())).unwrap()), false),
             false,
         ),
     ] {

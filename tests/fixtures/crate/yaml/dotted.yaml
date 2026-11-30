@@ -1,0 +1,4 @@
+items: [1, 2]
+arms:
+  - {name: left, port: 1}
+  - {name: right, port: 2}

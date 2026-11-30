@@ -226,7 +226,7 @@ fn power_of_two(exponent: i32) -> f64 {
 }
 
 fn list(items: Vec<Value>) -> Value {
-    Value::List(Rc::new(Seq::new(items).unwrap()))
+    Value::List(Rc::new(Seq::new(items).unwrap()), false)
 }
 
 fn tuple(items: Vec<Value>) -> Value {
@@ -240,17 +240,20 @@ fn string(text: &str) -> Value {
 #[test]
 fn containers_are_written_as_their_repr() {
     let int = Value::Int;
-    let dict = Value::Dict(Rc::new(
-        Dict::new(
-            vec![
-                (string("b"), int(1)),
-                (tuple(vec![int(1), Value::None]), list(vec![])),
-                (string("a"), Value::Float(Finite::new(0.5).unwrap())),
-            ],
-            &mut || Ok(()),
-        )
-        .unwrap(),
-    ));
+    let dict = Value::Dict(
+        Rc::new(
+            Dict::new(
+                vec![
+                    (string("b"), int(1)),
+                    (tuple(vec![int(1), Value::None]), list(vec![])),
+                    (string("a"), Value::Float(Finite::new(0.5).unwrap())),
+                ],
+                &mut || Ok(()),
+            )
+            .unwrap(),
+        ),
+        false,
+    );
     for (value, expected) in [
         (list(vec![int(1), int(4), int(9)]), "[1, 4, 9]"),
         (list(vec![]), "[]"),

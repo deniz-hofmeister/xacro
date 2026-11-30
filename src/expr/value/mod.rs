@@ -40,12 +40,13 @@ pub(crate) enum Value {
     Float(Finite),
     /// A string.
     Str(Rc<str>),
-    /// A list.
-    List(Rc<Seq>),
+    /// A list, dotted if the flag is set (see [`Value::dotted`]).
+    List(Rc<Seq>, bool),
     /// A tuple.
     Tuple(Rc<Seq>),
-    /// A dict.
-    Dict(Rc<Dict>),
+    /// A dict, dotted if the flag is set: its string keys also read as
+    /// attributes (see [`Value::dotted`]).
+    Dict(Rc<Dict>, bool),
     /// The namespace an include with `ns` defined: the table holding its
     /// properties, macros and inner namespaces.
     Namespace(TableId),
@@ -59,6 +60,31 @@ pub(crate) enum Value {
 }
 
 impl Value {
+    /// The value marked dotted if it is a list or a dict, else the value
+    /// itself. A dotted dict answers `d.key` as `d['key']`, and a list or
+    /// dict reached through a dotted container, by subscript, slice,
+    /// attribute or iteration, is dotted in turn; the mark changes nothing
+    /// else: comparison, membership, length, text and `d.get(key)`, which
+    /// returns the stored value without marking it, see the plain
+    /// container.
+    #[must_use = "this returns the result of the operation, without modifying the original"]
+    pub(crate) fn dotted(self) -> Self {
+        match self {
+            Self::List(seq, _) => Self::List(seq, true),
+            Self::Dict(dict, _) => Self::Dict(dict, true),
+            other => other,
+        }
+    }
+
+    /// `value` as reached through a container that is dotted if `dotted`:
+    /// marked dotted then, else unchanged.
+    fn reached(
+        value: Self,
+        dotted: bool,
+    ) -> Self {
+        if dotted { value.dotted() } else { value }
+    }
+
     /// The Python name of the value's type.
     #[must_use]
     pub(crate) fn type_name(&self) -> &'static str {
@@ -68,9 +94,9 @@ impl Value {
             Self::Int(_) => "int",
             Self::Float(_) => "float",
             Self::Str(_) => "str",
-            Self::List(_) => "list",
+            Self::List(..) => "list",
             Self::Tuple(_) => "tuple",
-            Self::Dict(_) => "dict",
+            Self::Dict(..) => "dict",
             Self::Namespace(_) => "NameSpace",
             Self::Module(_) => "module",
             Self::Builtin(_) | Self::Method(_) => "builtin_function_or_method",
@@ -93,8 +119,8 @@ impl Value {
             Self::Int(value) => Ok(*value != 0),
             Self::Float(value) => Ok(value.get() != 0.0),
             Self::Str(value) => Ok(!value.is_empty()),
-            Self::List(seq) | Self::Tuple(seq) => Ok(!seq.items().is_empty()),
-            Self::Dict(dict) => Ok(!dict.entries().is_empty()),
+            Self::List(seq, _) | Self::Tuple(seq) => Ok(!seq.items().is_empty()),
+            Self::Dict(dict, _) => Ok(!dict.entries().is_empty()),
             Self::Namespace(_) | Self::Module(_) | Self::Builtin(_) | Self::Method(_) => {
                 Err(mismatch("truth value", &[self]))
             }
@@ -106,8 +132,8 @@ impl Value {
     /// that of its dict for a dict method.
     fn depth(&self) -> usize {
         match self {
-            Self::List(seq) | Self::Tuple(seq) => seq.depth,
-            Self::Dict(dict) | Self::Method(Method::Get(dict)) => dict.depth,
+            Self::List(seq, _) | Self::Tuple(seq) => seq.depth,
+            Self::Dict(dict, _) | Self::Method(Method::Get(dict)) => dict.depth,
             Self::None
             | Self::Bool(_)
             | Self::Int(_)
@@ -128,8 +154,8 @@ impl Value {
         let slot = size_of::<Self>();
         match self {
             Self::Str(text) => text.len(),
-            Self::List(seq) | Self::Tuple(seq) => seq.items().len().saturating_mul(slot),
-            Self::Dict(dict) => dict.entries().len().saturating_mul(2 * slot),
+            Self::List(seq, _) | Self::Tuple(seq) => seq.items().len().saturating_mul(slot),
+            Self::Dict(dict, _) => dict.entries().len().saturating_mul(2 * slot),
             Self::None
             | Self::Bool(_)
             | Self::Int(_)
@@ -147,8 +173,8 @@ impl Value {
         match self {
             Self::None | Self::Bool(_) | Self::Int(_) | Self::Float(_) | Self::Str(_) => true,
             Self::Tuple(seq) => seq.hashable,
-            Self::List(_)
-            | Self::Dict(_)
+            Self::List(..)
+            | Self::Dict(..)
             | Self::Namespace(_)
             | Self::Module(_)
             | Self::Builtin(_)
@@ -161,8 +187,8 @@ impl Value {
     fn is_opaque(&self) -> bool {
         match self {
             Self::Namespace(_) | Self::Method(_) => true,
-            Self::List(seq) | Self::Tuple(seq) => seq.opaque,
-            Self::Dict(dict) => dict.opaque,
+            Self::List(seq, _) | Self::Tuple(seq) => seq.opaque,
+            Self::Dict(dict, _) => dict.opaque,
             Self::None
             | Self::Bool(_)
             | Self::Int(_)
@@ -406,9 +432,9 @@ impl Scalar {
             Value::Int(n) => Some(Self::Int(*n)),
             Value::Float(x) => Some(float_key(x.get())),
             Value::Str(text) => Some(Self::Str(Rc::clone(text))),
-            Value::List(_)
+            Value::List(..)
             | Value::Tuple(_)
-            | Value::Dict(_)
+            | Value::Dict(..)
             | Value::Namespace(_)
             | Value::Module(_)
             | Value::Builtin(_)
@@ -558,9 +584,9 @@ fn number(value: &Value) -> Option<Result<f64, ExprError>> {
         Value::None
         | Value::Bool(_)
         | Value::Str(_)
-        | Value::List(_)
+        | Value::List(..)
         | Value::Tuple(_)
-        | Value::Dict(_)
+        | Value::Dict(..)
         | Value::Namespace(_)
         | Value::Module(_)
         | Value::Builtin(_)
@@ -581,9 +607,9 @@ pub(crate) fn negate(value: &Value) -> Result<Value, ExprError> {
         Value::None
         | Value::Bool(_)
         | Value::Str(_)
-        | Value::List(_)
+        | Value::List(..)
         | Value::Tuple(_)
-        | Value::Dict(_)
+        | Value::Dict(..)
         | Value::Namespace(_)
         | Value::Module(_)
         | Value::Builtin(_)
@@ -602,9 +628,9 @@ pub(crate) fn plus(value: &Value) -> Result<Value, ExprError> {
         Value::None
         | Value::Bool(_)
         | Value::Str(_)
-        | Value::List(_)
+        | Value::List(..)
         | Value::Tuple(_)
-        | Value::Dict(_)
+        | Value::Dict(..)
         | Value::Namespace(_)
         | Value::Module(_)
         | Value::Builtin(_)
@@ -649,16 +675,16 @@ pub(crate) fn arith(
         {
             repeat(text, *count)
         }
-        (Value::List(a), Value::List(b)) if op == Arith::Add => {
-            Ok(Value::List(Rc::new(concat(a, b)?)))
+        (Value::List(a, _), Value::List(b, _)) if op == Arith::Add => {
+            Ok(Value::List(Rc::new(concat(a, b)?), false))
         }
         (Value::Tuple(a), Value::Tuple(b)) if op == Arith::Add => {
             Ok(Value::Tuple(Rc::new(concat(a, b)?)))
         }
-        (Value::List(seq), Value::Int(count)) | (Value::Int(count), Value::List(seq))
+        (Value::List(seq, _), Value::Int(count)) | (Value::Int(count), Value::List(seq, _))
             if op == Arith::Mul =>
         {
-            Ok(Value::List(Rc::new(repeat_items(seq, *count)?)))
+            Ok(Value::List(Rc::new(repeat_items(seq, *count)?), false))
         }
         (Value::Tuple(seq), Value::Int(count)) | (Value::Int(count), Value::Tuple(seq))
             if op == Arith::Mul =>
@@ -836,7 +862,7 @@ fn floor_mod(
 /// 1), strings by content, lists and tuples element by element with their
 /// own kind, dicts by their keys and the values of equal keys, `None` only
 /// with `None`, a module or function only with itself; other kinds are
-/// unequal.
+/// unequal. Whether a list or dict is dotted does not matter.
 ///
 /// # Errors
 ///
@@ -877,14 +903,14 @@ pub(crate) fn equals(
         // comparing elements; containers share their elements, so without
         // this a list doubled as `[l, l]` again and again costs two
         // comparisons more per level.
-        (Value::List(a), Value::List(b)) | (Value::Tuple(a), Value::Tuple(b)) => {
+        (Value::List(a, _), Value::List(b, _)) | (Value::Tuple(a), Value::Tuple(b)) => {
             return if Rc::ptr_eq(a, b) && !a.opaque {
                 Ok(true)
             } else {
                 items_equal(a.items(), b.items(), step)
             };
         }
-        (Value::Dict(a), Value::Dict(b)) => {
+        (Value::Dict(a, _), Value::Dict(b, _)) => {
             return if Rc::ptr_eq(a, b) && !a.opaque {
                 Ok(true)
             } else {
@@ -1004,7 +1030,7 @@ pub(crate) fn order(
         (Value::Int(_) | Value::Float(_), Value::Int(_) | Value::Float(_)) => {
             compare_numbers(left, right)?
         }
-        (Value::List(a), Value::List(b)) | (Value::Tuple(a), Value::Tuple(b)) => {
+        (Value::List(a, _), Value::List(b, _)) | (Value::Tuple(a), Value::Tuple(b)) => {
             for (x, y) in a.items().iter().zip(b.items()) {
                 step()?;
                 if !equals(x, y, step)? {
@@ -1034,7 +1060,7 @@ pub(crate) fn contains(
 ) -> Result<bool, ExprError> {
     match (needle, haystack) {
         (Value::Str(needle), Value::Str(haystack)) => Ok(haystack.contains(&**needle)),
-        (_, Value::List(seq) | Value::Tuple(seq)) => {
+        (_, Value::List(seq, _) | Value::Tuple(seq)) => {
             for item in seq.items() {
                 step()?;
                 if equals(needle, item, step)? {
@@ -1043,13 +1069,14 @@ pub(crate) fn contains(
             }
             Ok(false)
         }
-        (_, Value::Dict(dict)) => Ok(dict.get(needle, step)?.is_some()),
+        (_, Value::Dict(dict, _)) => Ok(dict.get(needle, step)?.is_some()),
         _ => Err(mismatch("in", &[needle, haystack])),
     }
 }
 
 /// The values a `for` takes from `value`: the characters of a string, each
-/// a string, the elements of a list or tuple, or the keys of a dict.
+/// a string, the elements of a list or tuple, dotted if the list is (see
+/// [`Value::dotted`]), or the keys of a dict.
 ///
 /// # Errors
 ///
@@ -1059,8 +1086,13 @@ pub(crate) fn iterate(value: &Value) -> Result<Box<dyn Iterator<Item = Value> + 
         Value::Str(text) => Ok(Box::new(
             text.chars().map(|c| Value::Str(c.to_string().into())),
         )),
-        Value::List(seq) | Value::Tuple(seq) => Ok(Box::new(seq.items().iter().cloned())),
-        Value::Dict(dict) => Ok(Box::new(dict.entries().iter().map(|(key, _)| key.clone()))),
+        Value::List(seq, dotted) => Ok(Box::new(
+            seq.items()
+                .iter()
+                .map(|item| Value::reached(item.clone(), *dotted)),
+        )),
+        Value::Tuple(seq) => Ok(Box::new(seq.items().iter().cloned())),
+        Value::Dict(dict, _) => Ok(Box::new(dict.entries().iter().map(|(key, _)| key.clone()))),
         _ => Err(mismatch("iteration", &[value])),
     }
 }
@@ -1087,7 +1119,8 @@ fn position(
 
 /// Python's `container[index]`: the element of a list or tuple, or the
 /// character of a string, at an int `index`, counted from the end when
-/// negative; or the value of the key of a dict equal to `index`.
+/// negative; or the value of the key of a dict equal to `index`. What a
+/// dotted list or dict gives is dotted (see [`Value::dotted`]).
 ///
 /// # Errors
 ///
@@ -1102,13 +1135,10 @@ pub(crate) fn subscript(
     step: &mut Step<'_>,
 ) -> Result<Value, ExprError> {
     match (container, index) {
-        (Value::List(seq) | Value::Tuple(seq), Value::Int(index)) => {
-            let at = position(*index, seq.items().len())?;
-            seq.items()
-                .get(at)
-                .cloned()
-                .ok_or(ExprError::IndexOutOfRange)
+        (Value::List(seq, dotted), Value::Int(index)) => {
+            item(seq, *index).map(|item| Value::reached(item, *dotted))
         }
+        (Value::Tuple(seq), Value::Int(index)) => item(seq, *index),
         (Value::Str(text), Value::Int(index)) => {
             // Walk from the end the index counts from, so that `s[0]` and
             // `s[-1]` read one character, not the whole string.
@@ -1125,12 +1155,28 @@ pub(crate) fn subscript(
                 .map(|c| Value::Str(c.to_string().into()))
                 .ok_or(ExprError::IndexOutOfRange)
         }
-        (Value::Dict(dict), key) => match dict.get(key, step)? {
-            Some(value) => Ok(value.clone()),
+        (Value::Dict(dict, dotted), key) => match dict.get(key, step)? {
+            Some(value) => Ok(Value::reached(value.clone(), *dotted)),
             None => Err(ExprError::MissingKey { key: repr(key)? }),
         },
         _ => Err(mismatch("subscript", &[container, index])),
     }
+}
+
+/// The element of `seq` at `index`, counted from the end when negative.
+///
+/// # Errors
+///
+/// [`ExprError::IndexOutOfRange`] for an index outside the sequence.
+fn item(
+    seq: &Seq,
+    index: i64,
+) -> Result<Value, ExprError> {
+    let at = position(index, seq.items().len())?;
+    seq.items()
+        .get(at)
+        .cloned()
+        .ok_or(ExprError::IndexOutOfRange)
 }
 
 /// Python's `container[lower:upper:step]` on a list, tuple or string: the
@@ -1138,7 +1184,7 @@ pub(crate) fn subscript(
 /// `step`-th; a missing bound is the start or end in the direction of the
 /// step (default 1), a negative bound counts from the end, and bounds
 /// beyond the sequence are clamped to it. The result has the container's
-/// type.
+/// type, and a slice of a dotted list is dotted (see [`Value::dotted`]).
 ///
 /// # Errors
 ///
@@ -1158,10 +1204,10 @@ pub(crate) fn slice(
     };
     let (lower, upper, step) = (bound(lower)?, bound(upper)?, bound(step)?);
     match container {
-        Value::List(seq) => {
+        Value::List(seq, dotted) => {
             let picked = slice_positions(seq.items().len(), lower, upper, step)?;
             let items = picked.filter_map(|at| seq.items().get(at).cloned());
-            Ok(Value::List(Rc::new(Seq::new(items.collect())?)))
+            Ok(Value::List(Rc::new(Seq::new(items.collect())?), *dotted))
         }
         Value::Tuple(seq) => {
             let picked = slice_positions(seq.items().len(), lower, upper, step)?;

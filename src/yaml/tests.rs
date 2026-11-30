@@ -518,3 +518,54 @@ fn a_tab_separator_and_a_less_indented_flow_continuation_are_read() {
     assert_eq!(shown("a:\tx\n"), "{'a': 'x'}");
     assert_eq!(shown("key:\n  a: [1,\n 2]\n"), "{'key': {'a': [1, 2]}}");
 }
+
+#[test]
+fn only_the_loaded_document_is_dotted() {
+    let Ok(Value::Dict(dict, true)) = loaded("a: {b: [1]}\n") else {
+        panic!("not a dotted dict");
+    };
+    let [(_, Value::Dict(inner, false))] = dict.entries() else {
+        panic!("{dict:?}");
+    };
+    assert!(matches!(inner.entries(), [(_, Value::List(_, false))]));
+    assert!(matches!(loaded("[1]"), Ok(Value::List(_, true))));
+}
+
+#[test]
+fn loaded_keys_read_as_attributes_through_lists_and_comprehensions() {
+    assert_eq!(
+        expanded("${xacro.load_yaml('dotted.yaml').arms[1].name}"),
+        root("right")
+    );
+    assert_eq!(
+        expanded("${[arm.port for arm in xacro.load_yaml('dotted.yaml').arms]}"),
+        root("[1, 2]")
+    );
+}
+
+#[test]
+fn a_loaded_key_named_like_a_dict_attribute_is_shadowed() {
+    // Upstream returns the dict's `items` method here.
+    assert_eq!(
+        fails("${xacro.load_yaml('dotted.yaml').items}").error,
+        ExpandError::ShadowedAttribute {
+            expr: "xacro.load_yaml('dotted.yaml').items".into(),
+            name: "items".into(),
+        }
+    );
+    assert_eq!(
+        expanded("${xacro.load_yaml('dotted.yaml')['items']}"),
+        root("[1, 2]")
+    );
+}
+
+#[test]
+fn get_returns_a_loaded_value_without_dotted_access() {
+    assert_eq!(
+        fails("${xacro.load_yaml('dotted.yaml').get('arms')[0].name}").error,
+        ExpandError::UnsupportedConstruct {
+            expr: "xacro.load_yaml('dotted.yaml').get('arms')[0].name".into(),
+            construct: "attribute .name of dict".into(),
+        }
+    );
+}

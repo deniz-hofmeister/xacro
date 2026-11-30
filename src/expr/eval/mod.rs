@@ -2,6 +2,7 @@
 
 use super::{
     Env, ExprError, MAX_SEQUENCE_LEN, account, builtins,
+    format::repr,
     parse::{Compare, Container, Expr, Target},
     step,
     value::{self, Arith, Dict, Seq, Value},
@@ -37,7 +38,10 @@ use std::rc::Rc;
 /// module, a namespace, a string, a list, a tuple or a dict is
 /// [`ExprError::Unsupported`], and on a namespace, for a name its upstream
 /// object defines itself (`items`, `parent`, …),
-/// [`ExprError::ShadowedAttribute`]; the operand of `not`, `and`, `or` or a
+/// [`ExprError::ShadowedAttribute`]; on a dotted dict, for a key it has
+/// whose name is a dict attribute, [`ExprError::ShadowedAttribute`], and
+/// for a missing key whose name is not, [`ExprError::MissingKey`]; the
+/// operand of `not`, `and`, `or` or a
 /// ternary condition that is a namespace, a module, a function or a method
 /// is [`ExprError::TypeMismatch`], and so is a comprehension value that a
 /// target of several names cannot unpack into them.
@@ -89,11 +93,10 @@ fn name_value(
     }
 }
 
-/// The attributes upstream xacro's namespace objects have of their own: those
-/// of a Python `dict` and those of its table class. Python finds them before
-/// it falls back to the namespace's properties, so a property of one of these
+/// The attributes of a Python `dict`. Python finds them before it falls back
+/// to the keys of upstream xacro's dotted dicts, so a key of one of these
 /// names is unreachable by attribute access there.
-const SHADOWED: [&str; 20] = [
+const DICT_ATTRIBUTES: [&str; 11] = [
     "clear",
     "copy",
     "fromkeys",
@@ -105,6 +108,14 @@ const SHADOWED: [&str; 20] = [
     "setdefault",
     "update",
     "values",
+];
+
+/// The attributes upstream xacro's namespace objects have of their own
+/// besides [`DICT_ATTRIBUTES`]: those of its table class. Python finds
+/// them before it falls back to the namespace's properties, so a property
+/// of one of these names, or of a dict attribute's, is unreachable by
+/// attribute access there.
+const TABLE_ATTRIBUTES: [&str; 9] = [
     "depth",
     "parent",
     "recursive",
@@ -118,8 +129,9 @@ const SHADOWED: [&str; 20] = [
 
 /// `value.name`: the member `name` of a module, the property `name` of
 /// a namespace, looked up from its table outwards and falling back to the
-/// global names, or the method `name` of a string, list, tuple or dict; on
-/// any other value, attribute access is unsupported.
+/// global names, the key `name` of a dotted dict (see [`key`]), or the
+/// method `name` of a string, list, tuple or dict; on any other value,
+/// attribute access is unsupported.
 fn attribute(
     value: &Expr,
     name: &str,
@@ -128,7 +140,9 @@ fn attribute(
 ) -> Result<Value, ExprError> {
     match eval(value, nesting, env)? {
         Value::Module(module) => module.member(name),
-        Value::Namespace(_) if SHADOWED.contains(&name) => {
+        Value::Namespace(_)
+            if DICT_ATTRIBUTES.contains(&name) || TABLE_ATTRIBUTES.contains(&name) =>
+        {
             Err(ExprError::ShadowedAttribute { name: name.into() })
         }
         Value::Namespace(namespace) => match env.resolve_in(namespace, name, nesting) {
@@ -136,12 +150,39 @@ fn attribute(
             Ok(None) => builtins::lookup(name),
             Err(error) => Err(ExprError::Resolve(Box::new(error))),
         },
-        value @ (Value::Str(_) | Value::List(_) | Value::Tuple(_) | Value::Dict(_)) => {
+        Value::Dict(dict, true) => key(dict, name, env),
+        value @ (Value::Str(_) | Value::List(..) | Value::Tuple(_) | Value::Dict(..)) => {
             builtins::method(&value, name)
         }
         _ => Err(ExprError::Unsupported {
             construct: format!("attribute .{name}"),
         }),
+    }
+}
+
+/// `dict.name` on a dotted dict: the value of the key `'name'`, dotted
+/// (see [`Value::dotted`]); without such a key, the method `name` of the
+/// dict for a name in [`DICT_ATTRIBUTES`].
+///
+/// # Errors
+///
+/// [`ExprError::ShadowedAttribute`] when the dict has the key `'name'` and
+/// `name` is in [`DICT_ATTRIBUTES`], where upstream xacro returns the
+/// method; [`ExprError::MissingKey`] when it lacks the key and `name` is
+/// not in it; and the errors of [`builtins::method`].
+fn key(
+    dict: Rc<Dict>,
+    name: &str,
+    env: &mut dyn Env,
+) -> Result<Value, ExprError> {
+    let key = Value::Str(name.into());
+    let found = dict.get(&key, &mut || step(env))?.cloned();
+    let shadowed = DICT_ATTRIBUTES.contains(&name);
+    match found {
+        Some(_) if shadowed => Err(ExprError::ShadowedAttribute { name: name.into() }),
+        Some(value) => Ok(value.dotted()),
+        None if shadowed => builtins::method(&Value::Dict(dict, true), name),
+        None => Err(ExprError::MissingKey { key: repr(&key)? }),
     }
 }
 
@@ -265,7 +306,7 @@ fn sequence(
         if tuple {
             Value::Tuple(seq)
         } else {
-            Value::List(seq)
+            Value::List(seq, false)
         },
     )
 }
@@ -282,7 +323,7 @@ fn dict(
         values.push((key, eval(value, nesting, env)?));
     }
     let dict = Dict::new(values, &mut || step(env))?;
-    account(env, Value::Dict(Rc::new(dict)))
+    account(env, Value::Dict(Rc::new(dict), false))
 }
 
 /// `[element for target in iterable if condition]`, accounting for each
@@ -390,7 +431,7 @@ fn list(
     items: Vec<Value>,
     env: &mut dyn Env,
 ) -> Result<Value, ExprError> {
-    account(env, Value::List(Rc::new(Seq::new(items)?)))
+    account(env, Value::List(Rc::new(Seq::new(items)?), false))
 }
 
 /// The names `target` binds to `value`, each with its value.

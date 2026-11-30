@@ -17,7 +17,7 @@ fn int(n: i64) -> Value {
 
 /// A list value.
 fn list(items: Vec<Value>) -> Value {
-    Value::List(Rc::new(Seq::new(items).unwrap()))
+    Value::List(Rc::new(Seq::new(items).unwrap()), false)
 }
 
 /// A tuple value.

@@ -31,9 +31,9 @@ pub(crate) fn text(value: &Value) -> Result<String, ExprError> {
         Value::Bool(_)
         | Value::Int(_)
         | Value::Float(_)
-        | Value::List(_)
+        | Value::List(..)
         | Value::Tuple(_)
-        | Value::Dict(_) => repr(value)?,
+        | Value::Dict(..) => repr(value)?,
     })
 }
 
@@ -69,7 +69,7 @@ fn write_repr(
         Value::Int(n) => out.push_str(&n.to_string()),
         Value::Float(x) => out.push_str(&float_repr(x.get())),
         Value::Str(s) => write_str_repr(out, s),
-        Value::List(seq) => {
+        Value::List(seq, _) => {
             out.push('[');
             write_items(out, seq.items())?;
             out.push(']');
@@ -82,7 +82,7 @@ fn write_repr(
             }
             out.push(')');
         }
-        Value::Dict(dict) => {
+        Value::Dict(dict, _) => {
             out.push('{');
             for (index, (key, value)) in dict.entries().iter().enumerate() {
                 if index > 0 {

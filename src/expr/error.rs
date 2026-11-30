@@ -32,7 +32,9 @@ pub(crate) enum ExprError {
         name: String,
     },
     /// An attribute of a namespace is one that upstream xacro's table
-    /// class defines, which hides the property of that name.
+    /// class defines, which hides the property of that name; or an
+    /// attribute of a dotted dict that has the key of that name is one a
+    /// Python dict defines, which hides the key.
     ShadowedAttribute {
         /// The attribute name.
         name: String,

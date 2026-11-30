@@ -108,7 +108,7 @@ pub(crate) fn boolean(value: &Value) -> Result<bool, ExprError> {
                 value: value.type_name().into(),
             })
         }
-        Value::Float(_) | Value::List(_) | Value::Tuple(_) | Value::Dict(_) => {
+        Value::Float(_) | Value::List(..) | Value::Tuple(_) | Value::Dict(..) => {
             Err(ExprError::NotBoolean {
                 value: crate::expr::text(value)?,
             })

@@ -42,7 +42,10 @@ const UNITS: [(&str, f64); 6] = [
 /// The value of the single YAML document in `text`, and the number of its
 /// nodes, counted as [`MAX_YAML_NODES`] counts them.
 ///
-/// Sequences become lists and mappings dicts, in their order. A single- or
+/// Sequences become lists and mappings dicts, in their order; a list or
+/// dict document is dotted (see [`Value::dotted`]), so that its keys read
+/// as attributes; the values nested in it are marked only as they are
+/// reached through it. A single- or
 /// double-quoted scalar without a tag is a string; a plain one without a
 /// tag is typed where YAML 1.1 and the YAML 1.2 core schema agree:
 ///
@@ -111,7 +114,7 @@ pub(crate) fn load(
     }
     match loader.root {
         None | Some(Value::None) => Err(ExpandError::YamlEmpty),
-        Some(root) => Ok((root, loader.nodes)),
+        Some(root) => Ok((root.dotted(), loader.nodes)),
     }
 }
 
@@ -318,9 +321,9 @@ impl Loader {
             return Ok(());
         };
         let built = match open.content {
-            Content::Sequence(items) => Seq::new(items).map(|seq| Value::List(Rc::new(seq))),
+            Content::Sequence(items) => Seq::new(items).map(|seq| Value::List(Rc::new(seq), false)),
             Content::Mapping { entries, .. } => {
-                Dict::new(entries, &mut || Ok(())).map(|dict| Value::Dict(Rc::new(dict)))
+                Dict::new(entries, &mut || Ok(())).map(|dict| Value::Dict(Rc::new(dict), false))
             }
         };
         let value = built.map_err(|error| match error {
@@ -407,7 +410,7 @@ impl Loader {
                 keys,
                 key: key @ None,
             } => {
-                if matches!(value, Value::List(_) | Value::Dict(_)) {
+                if matches!(value, Value::List(..) | Value::Dict(..)) {
                     return Err(at.unsupported("sequence or mapping as a key"));
                 }
                 // The keys are scalars, so the lookup takes no steps.

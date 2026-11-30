@@ -9,8 +9,10 @@
 //! `None` are evaluated with Python's semantics (bools are written `true` /
 //! `false`, floats as Python's `repr`), `str`, `int`, `float`, `round`,
 //! the `math` module, `xacro.tokenize(s)`, `xacro.arg(name)`,
-//! `xacro.abs_filename(spec)` and `xacro.load_yaml(spec)`, which reads a
-//! YAML file into lists and dicts, included; `xacro.message`, `xacro.warning`
+//! `xacro.abs_filename(spec)`, `xacro.load_yaml(spec)`, which reads a
+//! YAML file into lists and dicts whose keys also read as attributes
+//! (`settings.arm.port`), and `xacro.dotify(d)`, which gives a dict such
+//! dotted access, included; `xacro.message`, `xacro.warning`
 //! and `xacro.print_location` are returned as diagnostics, and
 //! `xacro.error` and `xacro.fatal` stop expansion.
 //! `xacro:arg` declares argument defaults; `xacro:property` defines

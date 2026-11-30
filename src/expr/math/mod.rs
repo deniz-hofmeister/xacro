@@ -818,7 +818,7 @@ fn dist(
     p: &Value,
     q: &Value,
 ) -> Result<f64, ExprError> {
-    let (Value::List(p) | Value::Tuple(p), Value::List(q) | Value::Tuple(q)) = (p, q) else {
+    let (Value::List(p, _) | Value::Tuple(p), Value::List(q, _) | Value::Tuple(q)) = (p, q) else {
         return Err(ExprError::TypeMismatch {
             detail: format!(
                 "{} on {} and {}",
