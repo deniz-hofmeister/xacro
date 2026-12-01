@@ -7,9 +7,9 @@
 //!   `test_del`) checks the internals of upstream's Python symbol table class.
 //! - `test_resolve_macro` (`test_xacro.py:322-344`), `test_parse_macro_arg`
 //!   (`test_xacro.py:346-359`) and `test_parse_macro_whitespace` (`test_xacro.py:361-363`)
-//!   call Python helpers that have no document-level surface; crate tests of the scope table
-//!   and the macro parameter parser will cover their behaviour in the milestones that
-//!   implement them (05, 07).
+//!   call Python helpers that have no document-level surface; the crate tests of the scope
+//!   table (`src/scope/tests.rs`) and of the macro parameter parser (`src/params/tests.rs`)
+//!   cover their behaviour.
 //!
 //! Translated:
 //! - `test_is_valid_name` (`test_xacro.py:309-320`): each `is_valid_name(x)` becomes

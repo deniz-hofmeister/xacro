@@ -550,6 +550,17 @@ fn namespace_declarations_of_the_body_are_lifted_to_the_parent() {
 }
 
 #[test]
+fn namespace_declarations_of_a_block_list_element_are_lifted_to_the_parent() {
+    // Upstream inserts only the children of the `**` block's element, so its
+    // declaration is lost and `p:c` is written with an unbound prefix.
+    let body = r#"<xacro:macro name="m" params="**b"><d><xacro:insert_block name="b"/></d></xacro:macro><xacro:m><w xmlns:p="urn:p"><p:c/></w></xacro:m>"#;
+    assert_eq!(
+        expanded(body),
+        root(&[r#"<d xmlns:p="urn:p">"#, "  <p:c/>", "</d>"])
+    );
+}
+
+#[test]
 fn an_inconsistent_lifted_namespace_is_an_error() {
     let body = r#"<xacro:macro name="m" xmlns:p="urn:p"><p:b/></xacro:macro><c xmlns:p="urn:other"><xacro:m/></c>"#;
     assert_eq!(

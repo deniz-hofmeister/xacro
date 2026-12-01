@@ -58,8 +58,9 @@ pub(crate) const MAX_DEPTH: usize = 512;
 /// (a resolution reached through `$(…)` in text joined from several
 /// pieces), an operation at most about 1 KiB. The deepest content
 /// ([`MAX_DEPTH`]) holding the deepest lazy resolution, which ends in the
-/// deepest expression, takes less than 1.5 MiB, so it fits on a 2 MiB thread
-/// (`tests/limits.rs` checks it).
+/// deepest expression, took at most about 1.8 MiB when measured (with a YAML
+/// unit tag at its bottom; about 1.65 MiB without), so it fits on a 2 MiB
+/// thread (`tests/limits.rs` checks it).
 pub(crate) const MAX_LAZY_DEPTH: usize = 160;
 
 /// How many operations enclosing a resolved name count as one level of

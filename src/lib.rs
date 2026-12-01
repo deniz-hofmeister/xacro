@@ -1,29 +1,115 @@
 //! Expands xacro documents into URDF robot descriptions, in pure Rust and
-//! without a ROS, Python or C++ installation: [`process_file`] and
-//! [`process_str`] take a document and [`XacroOptions`] and return the
-//! expanded XML in upstream xacro's pretty-print layout, or an
-//! [`XacroError`] saying where and why expansion stopped. The rewrite towards
-//! full ROS 2 xacro coverage is in progress: `$(arg)`, `$(find)`, `$(cwd)`,
-//! and `$(env)` / `$(optenv)` from the variables the options provide are
-//! substituted, and `${…}` expressions over numbers, strings, bools and
-//! `None` are evaluated with Python's semantics (bools are written `true` /
-//! `false`, floats as Python's `repr`), `str`, `int`, `float`, `round`,
-//! the `math` module, `xacro.tokenize(s)`, `xacro.arg(name)`,
-//! `xacro.abs_filename(spec)`, `xacro.load_yaml(spec)`, which reads a
-//! YAML file into lists and dicts whose keys also read as attributes
-//! (`settings.arm.port`), and `xacro.dotify(d)`, which gives a dict such
-//! dotted access, included; `xacro.message`, `xacro.warning`
-//! and `xacro.print_location` are returned as diagnostics, and
-//! `xacro.error` and `xacro.fatal` stop expansion.
-//! `xacro:arg` declares argument defaults; `xacro:property` defines
-//! properties, evaluated lazily, that expressions read; `xacro:if` /
-//! `xacro:unless` keep or drop their content; `xacro:macro` defines macros
-//! that `<xacro:NAME>` and `xacro:call` expand, with parameters, defaults
-//! and blocks for `xacro:insert_block`; `xacro:include` expands other files
-//! in place, optionally into a namespace (`ns`) whose properties and macros
-//! are reached as `ns.name`; `xacro:element` and `xacro:attribute` create
-//! elements and attributes with computed names; and a root
-//! `xacro:targetNamespace` sets the default namespace.
+//! without a ROS, Python or C++ installation.
+//!
+//! [`process_file`] and [`process_str`] take a document and
+//! [`XacroOptions`] and return an [`Expansion`]: the expanded XML in ROS 2
+//! xacro's pretty-print layout, without its banner comment, and the
+//! [`Diagnostic`]s the document produced, which are returned and never
+//! printed. An expansion that cannot be completed exactly stops with an
+//! [`XacroError`] carrying the [`Location`] (files and macro calls in
+//! progress) and the [`ExpandError`] that stopped it.
+//!
+//! The reference is ROS 2 xacro at commit `da4b384`. For the features below
+//! a document expands to the URDF it produces, except where the README's
+//! "Relationship with ROS 2 xacro" table lists a deliberate difference:
+//! most of them turn input that upstream accepts silently into an error.
+//!
+//! # Features
+//!
+//! - `xacro:property` (with `value`, `default`, `remove`, `scope` and
+//!   `lazy_eval`), property blocks and lazy evaluation;
+//! - `xacro:macro` with parameters, defaults, forwarding (`x:=^`) and
+//!   blocks (`*b`, `**b`), called as `<xacro:NAME>` or through
+//!   `xacro:call`, and `xacro:insert_block`;
+//! - `xacro:if` and `xacro:unless`;
+//! - `xacro:include` with globs, `optional` and namespaces (`ns`);
+//! - `xacro:arg` and the substitutions `$(arg)`, `$(find)`, `$(env)` and
+//!   `$(optenv)`, whose values come from [`XacroOptions`], and `$(cwd)`,
+//!   which is [`process_str`]'s `base_dir` and an error in
+//!   [`process_file`];
+//! - `xacro:element`, `xacro:attribute`, a root `xacro:targetNamespace`
+//!   and `xacro:eval-comments`;
+//! - `${…}` expressions in a closed subset of Python with Python's
+//!   semantics: `None`, bools, 64-bit ints, finite floats, strings, lists,
+//!   tuples and dicts, their operators, subscripts, slices and list
+//!   comprehensions, the string methods `lower`, `split`, `startswith` and
+//!   `rstrip`, the dict method `get`, `len`, `str`, `int`, `float`,
+//!   `round`, `dict`, `python.str`, `python.int`, `python.ord`, the whole
+//!   `math` module but `inf` and `nan` (its members also as bare names),
+//!   `xacro.arg`, `xacro.abs_filename`, `xacro.tokenize`, `xacro.dotify`
+//!   and the message functions `xacro.message`, `xacro.warning`,
+//!   `xacro.error`, `xacro.fatal` and `xacro.print_location`;
+//! - `xacro.load_yaml` (and the bare `load_yaml`, which reports a
+//!   [`Warning::DeprecatedCall`]) on the subset of YAML whose plain scalars
+//!   YAML 1.1 and 1.2 type alike, with the unit tags (`!radians`,
+//!   `!degrees`, …) and dotted access to the loaded keys.
+//!
+//! A name, construct or tag outside this list is an error, never copied to
+//! the output. The crate has no Cargo features.
+//!
+//! # Reliability
+//!
+//! This crate forbids unsafe code and has no documented panic: library code
+//! does not panic on reachable paths. Allocation failure follows the global
+//! allocator's handling.
+//!
+//! Expansion terminates and its resources are bounded by fixed limits, each
+//! an error when exceeded: XML nesting 256 levels and 256 namespace
+//! bindings in scope; element content, macro calls, block insertions,
+//! conditionals and includes 512 levels; lazy property resolutions 160
+//! levels; expressions and containers 64 levels; strings 16 MiB; lists,
+//! tuples and dicts 1,048,576 elements; YAML 64 levels and 100,000 nodes
+//! once aliases are expanded; a document 4,194,304 nodes; and the text,
+//! containers and diagnostics one expansion produces 256 MiB, which also
+//! counts each comprehension iteration and each pair of elements compared.
+//! The costliest documents the tests build at these limits expand on a
+//! 2 MiB thread in a debug build on x86-64. Work that builds nothing but is
+//! linear in one string or list per operation (`'b' in s` for a 16 MiB `s`
+//! inside a comprehension of a million iterations) is not budgeted.
+//!
+//! The output depends only on the document, the files it includes or
+//! loads and the [`XacroOptions`]: the crate reads no environment variable,
+//! clock or working directory (the operating system resolves a relative
+//! path given to [`process_file`]), iterates no hash map, and computes float
+//! `**` and the transcendental `math` functions with the `libm` crate, so the
+//! text is the same on every host. It can differ in the last digit from
+//! what Python computes with the host's C library.
+//!
+//! [`ExpandError`] variants and their payloads are part of the API; the
+//! `Display` and `Debug` text of every type is not.
+//!
+//! # Non-Goals
+//!
+//! The following are outside this crate's scope:
+//!
+//! - Embedding or running a Python interpreter (`${…}` expressions are a closed, documented subset evaluated in Rust)
+//! - ROS package lookup through ament or rospack (`$(find)` uses caller-supplied absolute package paths)
+//! - Windows compatibility
+//!
+//! # Examples
+//!
+//! ```
+//! use xacro::XacroOptions;
+//!
+//! let mut options = XacroOptions::without_environment();
+//! options.insert_arg("width", "0.5");
+//! let expansion = xacro::process_str(
+//!     r#"<robot name="r" xmlns:xacro="http://www.ros.org/wiki/xacro">
+//!   <xacro:property name="height" value="2"/>
+//!   <link name="base">
+//!     <box size="$(arg width) 1 ${height / 4}"/>
+//!   </link>
+//! </robot>"#,
+//!     "/",
+//!     &options,
+//! )
+//! .unwrap();
+//! assert_eq!(
+//!     expansion.xml(),
+//!     "<?xml version=\"1.0\" ?>\n<robot name=\"r\">\n  <link name=\"base\">\n    <box size=\"0.5 1 0.5\"/>\n  </link>\n</robot>\n"
+//! );
+//! assert!(expansion.diagnostics().is_empty());
+//! ```
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 #![warn(missing_debug_implementations)]
@@ -117,3 +203,8 @@ pub fn process_str(
 ) -> Result<Expansion, XacroError> {
     engine::expand_str(source, base_dir.as_ref(), options)
 }
+
+// Compile and run the README examples as doctests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme {}

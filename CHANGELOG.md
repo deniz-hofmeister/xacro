@@ -8,45 +8,94 @@ Releases up to and including 0.1.3 predate this file.
 
 ## [Unreleased]
 
-The processing core is being rewritten: expansion is a single in-order pass
-over the crate's own XML document model. Every name in a `${…}`
-expression that no property defines, other than `len`, `dict`, `str`,
-`int`, `float`, `round`, the `math` module and its members (also as bare
-names), `python.str`, `python.int`, `python.ord`, and the `xacro` module
-and its functions `arg`, `abs_filename`, `load_yaml`, `dotify`,
-`message`, `warning`, `error`, `fatal`, `print_location` and `tokenize`
-(and the deprecated bare `load_yaml`), is reported as undefined or
-unsupported, until its feature lands.
+To be released as 0.2.0. The processing core is rewritten: expansion is a
+single in-order pass over the crate's own XML document model, implementing
+ROS 2 xacro (commit `da4b384`) without Python. Every 0.1 program needs
+changes (see "Migrating from 0.1"). For the supported features a document
+expands to what ROS 2 xacro writes, except for the deliberate differences
+listed under "Migrating from ROS 2 xacro": most turn input that upstream
+accepts silently into an error; those that change the output without an
+error are marked **Silent**.
 
-### Breaking
+### Migrating from 0.1
 
-- New API. `process_file(path, &options)` and
-  `process_str(source, base_dir, &options)` return an `Expansion` (the XML
-  text plus `diagnostics()`) instead of a `String` or writing a file.
-  `process_str` requires an absolute `base_dir`.
-- `XacroError` is a struct `{ location, error }`: `location` (boxed) lists
-  the files (and later macro calls) being expanded, and `error` is the flat,
-  `#[non_exhaustive]` `ExpandError`, whose variants carry no types of other
-  crates. `ExpandError` and `Warning` already list every error and warning
-  the rewrite reports; most are not produced yet.
-- `XacroOptions` has private fields and is built with
+- **Breaking:** `process_file(path)` and `XacroProcessor::new().run(path)`
+  wrote `<path without .xacro>.urdf` and returned that path. Use
+  `xacro::process_file(path, &XacroOptions::without_environment())`, which
+  takes the new required options argument, writes nothing and returns an
+  `Expansion`: the XML text (`xml()`, `into_xml()`) and the
+  `diagnostics()`; write the text yourself. The new
+  `process_str(source, base_dir, &options)` expands text and requires an
+  absolute `base_dir`.
+- **Breaking:** `XacroError` is a struct `{ location, error }` instead of
+  an enum wrapping `io::Error` and `xmltree` errors. `location` (a
+  `Box<Location>`) lists the files and macro calls in progress, and `error`
+  is the flat, `#[non_exhaustive]` `ExpandError`, whose variants carry no
+  types of other crates and are `Clone + PartialEq`. Match on
+  `err.error`; variants and payloads are stable, `Display` and `Debug` text
+  are not.
+- The new `XacroOptions` is built with
   `XacroOptions::without_environment()` or
-  `XacroOptions::with_environment(vars)`, `insert_arg` and the fallible
-  `insert_package` (absolute, UTF-8 paths only; `OptionsError`).
-- The public modules `error`, `features`, `processor`, `types` and `utils` and
-  `XacroProcessor` are removed.
-- The `xmltree` dependency is removed; `xml` (xml-rs) reads the input.
-- Output uses upstream xacro's pretty-print layout (two-space indent,
-  attributes sorted by name) without the banner comment.
+  `XacroOptions::with_environment(vars)`, then `insert_arg` and the
+  fallible `insert_package` (absolute, UTF-8 paths only; `OptionsError`).
+- **Breaking:** the public modules `error`, `features`, `processor`,
+  `types` and `utils` and `XacroProcessor` are removed; every public item
+  is at the crate root.
+- **Breaking:** `xacro:loop`, which upstream xacro does not have, is
+  removed and is now an undefined macro (`UndefinedMacro`).
+- **Silent:** output uses upstream xacro's pretty-print layout (two-space
+  indent, attributes sorted by name, `<?xml version="1.0" ?>` first)
+  without its banner comment.
 - Edition 2024; the minimum supported Rust version is 1.85.
+- The `xmltree` dependency is removed; `xml` (xml-rs) reads the input, and
+  `libm` and `granit-parser` are added.
+
+### Migrating from ROS 2 xacro
+
+- The library reads nothing from the process. `$(find pkg)` expands to the
+  absolute directory given to `XacroOptions::insert_package`, not one from
+  the ament index (`UndefinedPackage` otherwise); `$(env)` and `$(optenv)`
+  read only the variables given to `XacroOptions::with_environment`
+  (`EnvironmentNotProvided` under `without_environment`); `$(cwd)` is the
+  `base_dir` of `process_str` and `CwdUnavailable` in `process_file`.
+  Messages, warnings and unused arguments are returned as diagnostics
+  instead of being printed. There is no command line.
+- `$(eval …)` is unsupported (`UnsupportedSubstitution`); an empty `$()`,
+  which upstream writes as it is, and an evaluated `$(…)` text holding
+  `$`, `(` or `)`, or a substituted value holding `$(`, which upstream
+  substitutes again, are `InvalidSubstitution`.
+- `${…}` expressions are a closed subset of Python, not Python's `eval`:
+  any name, builtin, module member or construct outside it is an error
+  (`UndefinedName`, `UnsupportedConstruct`), never evaluated otherwise.
+- Two behaviours of `da4b384` differ from the xacro 2.1.1 release that ROS
+  2 distributions package: the text of `$(…)` is split on any whitespace,
+  not only spaces (`38726b3`), and a `xacro:arg` name is evaluated
+  (`5dccc59`).
+- **Silent:** the output has no banner comment; upstream writes four
+  comment lines after the XML declaration.
 - **Silent:** a bool becoming text is written `true` / `false`, where
-  upstream xacro writes `True` / `False`.
-- **Silent:** a float becoming text is written as Python's `repr`
-  (`21.0`, `1e-05`, `0.30000000000000004`); float `**` and the
+  upstream xacro writes `True` / `False`, also inside lists and dicts.
+- **Silent:** floats are written as Python's `repr` (`21.0`, `1e-05`,
+  `0.30000000000000004`), as upstream does, but float `**` and the
   transcendental `math` functions are computed with the `libm` crate, so
   they can differ from Python on glibc in the last digit (`exp(1)` is
-  `2.7182818284590455` where glibc gives `2.718281828459045`); `x**2`
-  equals the correctly rounded `x*x`.
+  `2.7182818284590455` where glibc gives `2.718281828459045`; measured,
+  `sin` differs for 4% of random inputs, `atan2` 15%, `pow` about 10%);
+  `x**2` equals the correctly rounded `x*x`.
+- **Silent:** line feeds, carriage returns and tabs in attribute values are
+  written as `&#10;`, `&#13;` and `&#9;`, where upstream (on Python 3.12)
+  writes them raw, which a parser reads back as spaces. A namespace
+  declaration on an element that repeats the binding already in scope is
+  not written; the XML means the same. A string's `repr` writes format,
+  private-use and unassigned characters as they are, where Python escapes
+  them.
+- **Silent:** a diagnostic or error raised while a call's arguments,
+  blocks or defaults are evaluated names only the macros in progress
+  outside the call, where upstream also names the called macro.
+- Unknown attributes on xacro elements (upstream warns), `xacro:`
+  attributes on other elements (upstream drops them), document type
+  declarations and, in `process_str` input, an encoding declaration other
+  than UTF-8 are errors, as is a root element named `xacro:…`.
 - Property definitions that upstream xacro accepts silently or with a
   printed warning are errors: removing a property the current scope does
   not define (upstream removes it from enclosing scopes, warns for a
@@ -170,8 +219,7 @@ unsupported, until its feature lands.
   per its source comments, usually correctly rounded, so a rare result
   may differ in its last digit.
 
-- **Breaking for some documents:** YAML loaded by `xacro.load_yaml` is
-  stricter than upstream's PyYAML. A key repeated in a mapping (also as
+- YAML loaded by `xacro.load_yaml` is stricter than upstream's PyYAML. A key repeated in a mapping (also as
   `1` and `1.0`, or `1` and `true`) is an error (`YamlDuplicateKey`),
   where PyYAML keeps the last value silently; the Franka FP3 description's
   `robots/fp3/inertials.yaml` (lines 18-19) repeats a key. A plain scalar
@@ -186,12 +234,16 @@ unsupported, until its feature lands.
   returns `None` and builds a cyclic list. A unit tag whose expression is
   a bool or anything but a number is an error (`YamlUnitValue`), where
   PyYAML converts a bool with `float()`; an int beyond ±2⁵³ is `Overflow`,
-  as in `float(x)`, where upstream takes the nearest float; and the expression cannot call
-  `xacro.load_yaml`. Unit tags are evaluated in document order as the file
-  is read, so their messages come in that order and the first failing one
-  is reported even before a later YAML syntax error; PyYAML reads the whole
-  file first and evaluates a mapping's or sequence's direct scalars before
-  its nested ones.
+  as in `float(x)`, where upstream takes the nearest float; and the
+  expression cannot call `xacro.load_yaml`. Unit tags are evaluated in
+  document order as the file is read, so their messages come in that order
+  and the first failing one is reported even before a later YAML syntax
+  error; PyYAML reads the whole file first and evaluates a mapping's or
+  sequence's direct scalars before its nested ones.
+- A tab between a mapping key and its value (`a:\tx`), which PyYAML
+  rejects, is read as a separator.
+- A dict display repeating a key, reachable in a YAML unit tag's
+  expression, is `DuplicateKey`, where Python keeps the last value.
 
 ### Added
 
@@ -364,12 +416,11 @@ unsupported, until its feature lands.
   output depends only on the document and the options. `$(env)` of a
   variable not given is an error (`UndefinedEnv`), and both are an error
   under `XacroOptions::without_environment` (`EnvironmentNotProvided`).
-- Function calls in `${…}`, and the `xacro`
-  module with `xacro.arg(name)`, the argument's text as a string. Every
-  `xacro.*` member not listed in this section and starred
-  arguments are unsupported;
-  calling anything but a function is a type error, and so is the truth
-  value of a module or function.
+- Function calls in `${…}`, and the `xacro` module with `xacro.arg(name)`,
+  the argument's text as a string. Every `xacro.*` member not listed in
+  this section and starred arguments are unsupported; calling anything but
+  a function is a type error, and so is the truth value of a module or
+  function.
 - Malformed XML, document type declarations, non-UTF-8 encoding declarations
   in `process_str` input, `xacro:` attributes on ordinary elements and a
   `xacro:` root element are errors. XML nesting and in-scope namespace
@@ -377,11 +428,14 @@ unsupported, until its feature lands.
 - The in-scope tests of the upstream ROS 2 xacro suite and its bazel
   integration tests, ported with their fixtures (BSD-3-Clause) into one test
   crate that re-parses output with an independent parser and asserts error
-  variants. They specify the target feature set; most fail until their
-  features land.
+  variants. All of them pass; the assertions that this crate's deliberate
+  differences replace are dropped from the ports, which name each, and
+  asserted the other way in crate tests.
 
 ### Removed
 
-- The unused `hashbrown` dependency.
+- The unused `hashbrown` dependency, and `xmltree`, `log`, `env_logger` and
+  `similar`.
+- `xacro:loop`, which upstream xacro does not have.
 
 [Unreleased]: https://github.com/deniz-hofmeister/xacro/compare/7949b1b...HEAD

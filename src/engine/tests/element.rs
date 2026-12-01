@@ -328,6 +328,16 @@ fn a_root_target_namespace_becomes_the_default_namespace() {
     );
 }
 
+/// Pins a known gap the README and changelog document: the XML reader
+/// reports in-scope bindings only, so the undeclaration is lost.
+#[test]
+fn an_empty_default_namespace_below_a_root_target_namespace_is_not_kept() {
+    assert_eq!(
+        expand(r#"<a xmlns:xacro="urn:x" xacro:targetNamespace="urn:t"><b xmlns=""><c/></b></a>"#),
+        written("<a xmlns=\"urn:t\">\n  <b>\n    <c/>\n  </b>\n</a>\n")
+    );
+}
+
 #[test]
 fn a_root_target_namespace_is_evaluated() {
     assert_eq!(

@@ -28,6 +28,10 @@ cargo fmt --check
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps
 # The docs.rs configuration (all features, docsrs cfg) must build too.
 RUSTDOCFLAGS="-D warnings --cfg docsrs" cargo doc --no-deps --all-features
+# Every example asserts its results, so a wrong expansion fails here.
+for example in expand; do
+    cargo run --example "$example"
+done
 
 # Printed only if every step above succeeded; a truncated run can never be
 # mistaken for a pass even when the exit code is swallowed by a pipeline.

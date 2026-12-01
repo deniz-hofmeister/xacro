@@ -140,17 +140,6 @@ Update user-facing docs with the behavior they describe. Keep the README
 brief, link to rustdoc for API contracts, and update the changelog when
 relevant. Documentation drift is a bug.
 
-## Current state
-
-The crate is pre-1.0 and does not yet meet this file. The gaps below are known
-and are closed one purpose per change; none of them is precedent, so do not
-copy a pattern from the existing code that this file forbids.
-
-- The ported upstream tests specify the target feature set; most of them fail
-  until their features land. A feature is done when its ported tests pass.
-- The gate does not pass until every ported upstream test is green (core
-  rewrite on `feature/core-rewrite`).
-
 ## API stability
 
 - Breaking changes (signatures, enum variants, trait bounds, public paths)

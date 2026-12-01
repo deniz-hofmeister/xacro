@@ -154,6 +154,13 @@ fn removing_a_property_the_current_table_lacks_is_an_error() {
 }
 
 #[test]
+fn removing_a_property_leaves_the_enclosing_definitions() {
+    // Upstream also deletes the top-level `p`, so `${p}` would be undefined.
+    let body = r#"<xacro:property name="p" value="1"/><xacro:macro name="m"><xacro:property name="p" value="2"/><xacro:property name="p" remove="true"/>${p}</xacro:macro><xacro:m/>"#;
+    assert_eq!(text(body), "1");
+}
+
+#[test]
 fn a_default_applies_only_to_an_undefined_name() {
     let body =
         r#"<xacro:property name="p" default="1"/><xacro:property name="p" default="2"/>${p}"#;
