@@ -6,9 +6,9 @@ body:
     attributes:
       value: >-
         Before proposing, check the README's **Non-Goals** section — it is
-        load-bearing. Python-based evaluation, rospack-based resolution, and
-        Windows compatibility are deliberately out of scope and will not be
-        implemented.
+        load-bearing. Embedding or running a Python interpreter, ROS package
+        lookup through ament or rospack, and Windows compatibility are
+        deliberately out of scope and will not be implemented.
   - type: textarea
     id: use-case
     attributes:
