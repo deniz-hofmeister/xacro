@@ -2,7 +2,7 @@
 
 Contributions are welcome. This document is short because the real rules live
 in [AGENTS.md](AGENTS.md) — it is normative and covers style, the correctness
-invariants, and the verification gate. Read it before writing code;
+principles, and the verification gate. Read it before writing code;
 `tests/test_all.sh` runs the whole gate.
 
 ## Workflow
