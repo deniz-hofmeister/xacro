@@ -94,7 +94,7 @@ has the full list and the limits; anything it does not list is an error.
 
 ## Example
 
-[`examples/expand.rs`](examples/expand.rs) expands a document with a
+[`examples/expand.rs`](https://github.com/deniz-hofmeister/xacro/blob/v0.2.0/examples/expand.rs) expands a document with a
 property, a macro, a conditional and an argument, and asserts the result:
 
 ```sh
@@ -203,5 +203,5 @@ and [SECURITY.md](SECURITY.md) for vulnerability reporting.
 
 [MIT](LICENSE). The upstream xacro tests ported under `tests/upstream/` and
 their fixtures under `tests/fixtures/ros_xacro/` are BSD-3-Clause (see their
-[license](tests/fixtures/ros_xacro/LICENSE)); they are not part of the
+[license](https://github.com/deniz-hofmeister/xacro/blob/v0.2.0/tests/fixtures/ros_xacro/LICENSE)); they are not part of the
 published crate.

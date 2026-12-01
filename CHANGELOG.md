@@ -6,16 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Releases up to and including 0.1.3 predate this file.
 
-## [Unreleased]
+## [0.2.0] - 2026-12-01
 
-To be released as 0.2.0. The processing core is rewritten: expansion is a
-single in-order pass over the crate's own XML document model, implementing
-ROS 2 xacro (commit `da4b384`) without Python. Every 0.1 program needs
-changes (see "Migrating from 0.1"). For the supported features a document
-expands to what ROS 2 xacro writes, except for the deliberate differences
-listed under "Migrating from ROS 2 xacro": most turn input that upstream
-accepts silently into an error; those that change the output without an
-error are marked **Silent**.
+The processing core is rewritten: expansion is a single in-order pass over
+the crate's own XML document model, implementing ROS 2 xacro (commit
+`da4b384`) without Python. Every 0.1 program needs changes (see "Migrating
+from 0.1"). For the supported features a document expands to what ROS 2
+xacro writes, except for the deliberate differences listed under "Migrating
+from ROS 2 xacro": most turn input that upstream accepts silently into an
+error; those that change the output without an error are marked **Silent**.
 
 ### Migrating from 0.1
 
@@ -438,4 +437,5 @@ error are marked **Silent**.
   `similar`.
 - `xacro:loop`, which upstream xacro does not have.
 
-[Unreleased]: https://github.com/deniz-hofmeister/xacro/compare/7949b1b...HEAD
+[Unreleased]: https://github.com/deniz-hofmeister/xacro/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/deniz-hofmeister/xacro/compare/7949b1b...v0.2.0
