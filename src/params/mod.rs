@@ -64,7 +64,9 @@ fn is_xml_space(c: char) -> bool {
 /// (block whose children are inserted). A default concatenates pieces up to
 /// the next whitespace outside them: `'…'` and `"…"` with their quotes kept,
 /// `${…}` up to the first `}`, `$(…)` up to the first `)`, and any other
-/// character.
+/// character. A quoted piece ends at its first matching quote, so a default
+/// cannot contain its own quote character: `'''` and `'it's'` leave a quote
+/// open.
 ///
 /// # Errors
 ///

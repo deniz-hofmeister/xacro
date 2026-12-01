@@ -70,6 +70,9 @@ unsupported, until its feature lands.
 - Macro definitions and calls that upstream xacro accepts silently or with
   a printed warning are errors: a duplicate, malformed or non-identifier
   parameter name, a default on a block parameter, an empty `x:=` default,
+  a quoted default containing its own quote character (`p:='''`, which
+  upstream reads as the text `'`; the Leo Rover description's `leo_gazebo`
+  macro declares one and must be changed to `''`),
   a macro name that is empty, contains `.`, starts with `xacro:` (upstream
   strips it) or names a xacro element or `call`; non-whitespace text,
   CDATA or processing instructions inside a call (upstream drops them),

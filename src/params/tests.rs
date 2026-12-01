@@ -152,6 +152,11 @@ fn invalid_names_and_unterminated_defaults_are_errors() {
         ("a:b=1", "a:b=1"),
         ("a::=1", "a::=1"),
         ("a:='1", "a:='1"),
+        // A quoted piece ends at its first matching quote, so these leave a
+        // quote open. Upstream reads the first as the text `'` and the second
+        // as `it's`.
+        ("a:='''", "a:='''"),
+        ("a:='it's'", "a:='it's'"),
         ("a:=${b", "a:=${b"),
         ("a:=$(arg b", "a:=$(arg b"),
         ("π", "π"),
