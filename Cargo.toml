@@ -21,7 +21,7 @@ thiserror = "2.0.21"
 # the precision of its transcendental functions as unspecified.
 libm = { version = "0.2.16", default-features = false }
 # YAML event parser for `xacro.load_yaml`; typing the scalars is this crate's own.
-granit-parser = { version = "2.2.0", default-features = false, features = ["error_messages"] }
+granit-parser = { version = "3.0.1", default-features = false, features = ["error_messages"] }
 
 [dev-dependencies]
 # Independent parser for the upstream test harness.
