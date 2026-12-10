@@ -10,7 +10,7 @@ use crate::{
     ExpandError,
     expr::{Dict, ExprError, Finite, Keys, Seq, Value, exact_f64, repr},
 };
-use granit_parser::{ErrorKind, Event, Options, Parser, ScalarStyle, ScanError, Span, Tag};
+use granit_parser::{ErrorKind, Event, Options, Parser, ScalarKind, ScanError, Span, Tag};
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
@@ -102,6 +102,8 @@ pub(crate) fn load(
 ) -> Result<(Value, usize), ExpandError> {
     let mut options = Options::default();
     options.emit_anchor_events = true;
+    // Another dependency may enable granit-parser's comments feature.
+    options.emit_comments = false;
     options.disallow_directives = true;
     options.block_nesting_limit = MAX_YAML_DEPTH;
     options.flow_nesting_limit = MAX_YAML_DEPTH;
@@ -236,36 +238,46 @@ impl Loader {
     ) -> Result<(), ExpandError> {
         let at = At::of(&span);
         match event {
-            Event::StreamStart | Event::StreamEnd | Event::DocumentEnd => Ok(()),
-            Event::DocumentStart(..) => {
+            Event::StreamStart { .. } | Event::StreamEnd { .. } | Event::DocumentEnd { .. } => {
+                Ok(())
+            }
+            Event::DocumentStart { .. } => {
                 if self.started {
                     return Err(at.unsupported("multiple documents"));
                 }
                 self.started = true;
                 Ok(())
             }
-            Event::Scalar(text, style, anchor, tag) => {
-                let value = scalar(&text, style, tag.as_deref(), at, evaluate)?;
+            Event::Scalar {
+                value,
+                style,
+                anchor_id,
+                tag,
+                ..
+            } => {
+                let value = scalar(&value, style.kind(), tag.as_deref(), at, evaluate)?;
                 self.count(1)?;
-                if anchor != 0 {
-                    self.anchored.insert(anchor, (value.clone(), 1));
+                if anchor_id != 0 {
+                    self.anchored.insert(anchor_id, (value.clone(), 1));
                 }
                 self.add(value, at)
             }
-            Event::SequenceStart(_, anchor, tag) => {
-                self.start(Content::Sequence(Vec::new()), anchor, tag.is_some(), at)
+            Event::SequenceStart { anchor_id, tag, .. } => {
+                self.start(Content::Sequence(Vec::new()), anchor_id, tag.is_some(), at)
             }
-            Event::MappingStart(_, anchor, tag) => {
+            Event::MappingStart { anchor_id, tag, .. } => {
                 let content = Content::Mapping {
                     entries: Vec::new(),
                     keys: Keys::default(),
                     key: None,
                 };
-                self.start(content, anchor, tag.is_some(), at)
+                self.start(content, anchor_id, tag.is_some(), at)
             }
-            Event::SequenceEnd | Event::MappingEnd => self.end(),
-            Event::Anchor(anchor, name) => self.name(anchor, name, at),
-            Event::Alias(anchor) => self.alias(anchor, at),
+            Event::SequenceEnd { .. } | Event::MappingEnd { .. } => self.end(),
+            Event::Anchor {
+                anchor_id, name, ..
+            } => self.name(anchor_id, name, at),
+            Event::Alias { anchor_id, .. } => self.alias(anchor_id, at),
             _ => Err(at.unsupported("YAML event")),
         }
     }
@@ -440,14 +452,17 @@ impl Loader {
 /// as [`load`] describes.
 fn scalar(
     text: &str,
-    style: ScalarStyle,
+    style: ScalarKind,
     tag: Option<&Tag>,
     at: At,
     evaluate: &mut dyn FnMut(&str) -> Result<Value, ExpandError>,
 ) -> Result<Value, ExpandError> {
-    if matches!(style, ScalarStyle::Literal | ScalarStyle::Folded) {
-        return Err(at.unsupported("block scalar"));
-    }
+    let quoted = match style {
+        ScalarKind::Plain => false,
+        ScalarKind::SingleQuoted | ScalarKind::DoubleQuoted => true,
+        ScalarKind::Literal | ScalarKind::Folded => return Err(at.unsupported("block scalar")),
+        _ => return Err(at.unsupported("scalar style")),
+    };
     if let Some(tag) = tag {
         let name = format!("{}{}", tag.handle(), tag.suffix());
         return match UNITS.iter().find(|(unit, _)| *unit == name) {
@@ -455,7 +470,7 @@ fn scalar(
             None => Err(at.unsupported(format!("tag {}{}", tag.original_handle(), tag.suffix()))),
         };
     }
-    if style != ScalarStyle::Plain {
+    if quoted {
         return Ok(Value::Str(text.into()));
     }
     match resolve(text) {
