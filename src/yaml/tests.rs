@@ -149,7 +149,7 @@ fn a_document_becomes_nested_lists_and_dicts_in_order() {
         shown("b: [1, 'x', \"y\"]\na:\n  - {c: ~, d: 1.5}\n  - true\n"),
         "{'b': [1, 'x', 'y'], 'a': [{'c': None, 'd': 1.5}, true]}"
     );
-    assert_eq!(shown("---\n- 1\n- a\n"), "[1, 'a']");
+    assert_eq!(shown("---\n- 1 # first\n- a\n...\n"), "[1, 'a']");
     assert_eq!(shown("\u{feff}a: 1\n"), "{'a': 1}");
     assert_eq!(shown("a:\nb: 2\n"), "{'a': None, 'b': 2}");
 }
